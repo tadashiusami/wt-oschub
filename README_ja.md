@@ -1,6 +1,6 @@
 # WebTransport OSC Hub
 
-WebTransport（HTTP/3）を使用した、SuperCollider 向け低レイテンシー双方向 OSC 中継システムです。
+WebTransport（HTTP/3）を使用した、SuperCollider パフォーマーとブラウザ上のリスナー向け低レイテンシー OSC 中継システムです。
 
 ## 特徴
 
@@ -10,15 +10,26 @@ WebTransport（HTTP/3）を使用した、SuperCollider 向け低レイテンシ
 - **セッション隔離**: セッション ID による複数の独立したセッションを同時に運用できます。
 - **join/leave 通知**: 参加者の入退室時にハブが `/hub/join <name>` および `/hub/leave <name>` をブロードキャストします。
 - **ノーリライトモード**: `--no-rewrite` フラグを使うと OSC アドレスを書き換えずにフレームをそのまま転送します。
+- **SuperSonicリスナー対応**: パフォーマーがブラウザ上の scsynth（SuperSonic）で動くリスナーへ scsynth コマンドを直接届けられます。ハブはリスナー専用の経路でメッセージを中継し、SynthDef を保存して途中参加者へ再送します。
 
 ## システムアーキテクチャ
 
 | コンポーネント | 説明 |
 |--------------|------|
-| **ハブサーバー**（`wt_oschub.py`） | クライアント間で OSC を中継する Python サーバー（aioquic） |
+| **ハブサーバー**（`wt_oschub.py`） | クライアント間で OSC を中継する Python サーバー。パフォーマー／リスナーの役割管理・SynthDef 再送に対応。 |
 | **Python ブリッジ**（`local.py`） | ブラウザ不要で SC をハブへ直接接続する Python CLI ブリッジ |
-| **ウェブクライアント**（`index.html`） | ハブに接続するブラウザベースのクライアント |
+| **パフォーマー用ウェブクライアント**（`index.html`） | パフォーマーとしてハブに接続するブラウザベースのクライアント |
 | **ローカルブリッジ**（`bridge.js`） | SuperCollider（UDP）とウェブクライアント（WebSocket）を接続する Node.js ブリッジ |
+| **リスナーページ**（`listener.html`） | リスナーとしてハブに接続し、SuperSonic で受信した scsynth コマンドを再生する。bridge.js 不要。 |
+
+## 役割：パフォーマーとリスナー
+
+ハブは接続 URL の `role=` クエリパラメータで2つの役割を区別します:
+
+| 役割 | URL パラメータ | 送信 | 受信 | bridge.js |
+|------|--------------|------|------|-----------|
+| パフォーマー | `role=performer`（省略時も同様） | 可 | 可（他のパフォーマーから） | 必要 |
+| リスナー | `role=listener` | 不可（破棄） | 可（パフォーマーからのストリーム） | 不要 |
 
 ## デモ
 
@@ -34,10 +45,18 @@ WebTransport（HTTP/3）を使用した、SuperCollider 向け低レイテンシ
 - 固定 IP またはドメインを持つ公開サーバー
 - 有効な TLS 証明書（例：Let's Encrypt）
 
-### 参加者向け
+### パフォーマー向け
 - SuperCollider（scsynth をオーディオエンジンとして使用する環境）
 - **オプション A — Python CLI ブリッジ**（`local.py`）: Python 3.10+ および `pip install aioquic`
-- **オプション B — ブラウザ + Node.js ブリッジ**: Node.js（`bridge.js` 実行用）と WebTransport 対応ブラウザ: Chrome 97+、Edge 98+、Firefox 115+、Opera 83+（Safari は現在非対応）
+- **オプション B — ブラウザ + Node.js ブリッジ**: Node.js（`bridge.js` 実行用）と WebTransport 対応ブラウザ: Chrome 97+、Edge 98+、Firefox 115+、Opera 83+
+
+### リスナー向け
+- WebTransport 対応ブラウザ
+  - Chrome 97+、Edge 98+、Firefox 115+、Opera 83+
+  - **Safari**: iOS / macOS 26.4（2026年3月）以降では、フラグなしで WebTransport が使用可能
+- SuperSonic（`listener.html` に組み込み — インストール不要）
+
+> **iOS に関する注意:** 画面がロックされたりアプリがバックグラウンドに移行すると音声が止まります。演奏中は画面を点けたままにしてください。
 
 ## リポジトリ構成
 
@@ -46,9 +65,10 @@ WebTransport（HTTP/3）を使用した、SuperCollider 向け低レイテンシ
 ├── server/
 │   └── wt_oschub.py       # ハブ中継サーバー
 ├── bridge-local/
-│   └── bridge.js          # ローカル UDP-WebSocket ブリッジ（オプション B）
+│   └── bridge.js          # ローカル UDP-WebSocket ブリッジ（オプション B、パフォーマー専用）
 ├── client-web/
-│   └── index.html         # ウェブクライアント（オプション B）
+│   ├── index.html         # パフォーマー用ウェブクライアント（オプション B）
+│   └── listener.html      # リスナー用ページ（SuperSonic、bridge.js 不要）
 ├── local.py               # Python CLI ブリッジ（オプション A — ブラウザ不要）
 ├── .gitignore
 ├── LICENSE                # GNU GPL v3
@@ -123,9 +143,11 @@ systemctl enable --now wt-oschub.timer
 
 ### B. セッション管理者向け
 
-ウェブクライアントの URL と固有のセッション ID を全参加者に共有します。セッション ID は 64文字以内にしてください。
+パフォーマーにはウェブクライアント（`index.html`）の URL と固有のセッション ID を共有します。  
+リスナーにはリスナーページ（`listener.html`）の URL と同じセッション ID を共有します。  
+セッション ID は 64文字以内にしてください。
 
-### C. 参加者向け
+### C. パフォーマー向け
 
 #### 1. SuperCollider セットアップ
 
@@ -291,11 +313,11 @@ python local.py your-hub-server.com --session my-session
 
 WebTransport 対応ブラウザでウェブクライアントの URL を開き、セッション ID（64文字以下であること）・表示名（任意、`/` を含まず 64文字以下であること）・Hub Port（デフォルト: `8443`、`--port` に合わせてください）・Bridge Port（デフォルト: `8080`、`--ws-port` に合わせてください）を入力して **Connect All** をクリックします。接続が完了するとクライアント ID と表示名が表示されます。接続が切断された場合は指数バックオフ（1秒〜30秒）で自動再接続します。
 
-#### 4. OSC メッセージの送信
+#### 4. 他のパフォーマーへの OSC 送信
 
-全参加者が接続したら、`~bridge` へ送信した OSC メッセージが全参加者の scsynth へ中継されます。sclang での基本的な使用例:
+`/listen/` プレフィックスを**付けない** OSC メッセージは、同セッションの他のパフォーマーへ中継されます。sclang での基本的な使用例:
 
-> **注意:** ノード ID はセッション内の全参加者で共有されます。複数の参加者が同じ ID（例：`11000`）を使用すると競合が発生し、一方の参加者の `/n_set` や `/n_free` が他の参加者のノードに影響を与えます。参加者ごとに ID 範囲を分割する（例：クライアント ID から導出）、Group（`/g_new`）で各参加者のノードを隔離する、または単一の送信者がすべてのノード ID を管理する方法を検討してください。
+> **ノード ID の割り当て:** 接続時にハブが接続順でパフォーマーごとにノード ID 範囲を割り当てます（1人目: 10000〜19999、2人目: 20000〜29999 …）。範囲は `/welcome` メッセージの3・4番目の引数として届きます。競合を避けるため、自分の割り当て範囲内のみを使用してください。
 
 ```supercollider
 // 送信先: ローカルの Node.js ブリッジ
@@ -364,6 +386,8 @@ bridge.send_message("/n_free", [11000])
 
 #### 5. レイテンシーの計測（/ping）
 
+
+
 タイムスタンプ付きの `/ping` メッセージを送信することで、ラウンドトリップのレイテンシーを計測できます。ハブはすべての引数を保持したまま `/ping/reply` として返します。なお、`local.py` は引数なしの `/ping` キープアライブを20秒ごとに送信します。`msg.size > 1` で判定してフィルタリングしてください:
 
 ```supercollider
@@ -396,9 +420,53 @@ OSCdef(\pingReply, { |msg|
 // ~pingRoutine.stop;
 ```
 
+#### 6. SuperSonicリスナーへの OSC 送信
+
+OSC アドレスの先頭に `/listen/` を付けると、SuperSonic で動くブラウザリスナーへ転送されます。ハブはプレフィックスを除いて転送するため、リスナーには素の scsynth コマンドが届きます。
+
+```supercollider
+~bridge = NetAddr("127.0.0.1", 57121);
+
+// SynthDef をリスナーへ送信（ハブが保存し、途中参加者へ再送）
+~def = SynthDef(\sine, {|freq=440, amp=0.2|
+    Out.ar(0, SinOsc.ar(freq, 0, amp).dup)
+});
+~bridge.sendMsg('/listen/d_recv', ~def.asBytes);
+
+// 音を鳴らす（割り当て済みノード ID 範囲を使用。例: 1人目は 10001〜19999）
+~bridge.sendMsg('/listen/s_new', \sine, 10001, 0, 1, \freq, 432);
+
+// パラメータを変更する
+~bridge.sendMsg('/listen/n_set', 10001, \freq, 648);
+
+// ノードを解放する
+~bridge.sendMsg('/listen/n_free', 10001);
+```
+
+**`/listen/` メッセージに対するハブの動作:**
+
+| アドレスプレフィックス | ハブの処理 |
+|----------------------|-----------|
+| `/listen/d_recv` | プレフィックスを除いてリスナーへストリーム送信。**保存**して途中参加者へ再送。 |
+| `/listen/g_new`、`/listen/g_freeAll` | プレフィックスを除いて転送。**保存**して初期化セットとして再送。 |
+| `/listen/s_new`、`/listen/n_set` など | プレフィックスを除いてリスナーへのみ転送。保存しない。 |
+
+> **タイムタグについて:** リスナーのブラウザとパフォーマーのマシンは時計が独立しています。タイムタグ付きバンドルを送る場合は、（a）タイムタグを使わず即時発音として時計のずれを揺れとして受け入れるか、（b）0.2〜0.5秒の余裕を持たせて送り NTP で時計を同期させてください。
+
+#### D. リスナー向け
+
+1. WebTransport 対応ブラウザで `listener.html` を開きます。
+2. Hub アドレスとセッション ID を入力します。
+3. **聴く** ボタンを押します（ブラウザの音声出力にはユーザー操作が必須なため、ここで `sonic.init()` が呼ばれます）。
+4. `role=listener` でハブへ接続し、WebTransport ストリームで OSC を受信して `sonic.sendOSC()` に渡します。
+
+> **ストリームのフレーミング:** リスナーへ届くメッセージはすべて先頭4バイト big-endian の長さプレフィックス付きです。`listener.html` はこれを自動的に解析します。独自のリスナーページを作る場合は、先頭4バイトを除いた残りのバイト列が OSC データです。
+
 ## 技術的な補足
 
 ### トラフィックルーティング
+
+**パフォーマー → パフォーマー経路**（`/listen/` プレフィックスなし）:
 
 以下の条件に当てはまるメッセージは **WebTransport ストリーム** で送信されます:
 - **OSC Bundle**（timetag の信頼性を保証するため、常にストリームで送信）
@@ -406,6 +474,10 @@ OSCdef(\pingReply, { |msg|
 - データサイズが 1000 バイトを超える場合
 
 それ以外は最低レイテンシーを優先して **データグラム** が使用されます。
+
+**パフォーマー → リスナー経路**（`/listen/` プレフィックスあり）:
+
+すべてのメッセージが **WebTransport ストリーム**（4バイト big-endian 長さプレフィックス付き）で送信されます。SynthDef のバイト列は数 KB になることが多く、データグラムでリスナーへ届ける場合に `/d_recv` と `/s_new` の到着順が入れ替わると SuperSonic で「SynthDef not found」になるためです。
 
 ### 非同期コマンドの同期
 
