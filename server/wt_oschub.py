@@ -612,7 +612,9 @@ class OSCHubProtocol(QuicConnectionProtocol):
                 f"[LEAVE] listener  session={self.session_id} "
                 f"(remaining: {len(self._listeners[self.session_id])})"
             )
-        elif self.session_id and self.client_id:
+        elif (self.session_id and self.client_id
+              and self.sessions.get(self.session_id, {}).get(self.client_id) is self):
+            # Only performers that actually joined (rejected ones never registered)
             self.sessions[self.session_id].pop(self.client_id, None)
             remaining = self.sessions.get(self.session_id, {})
             if remaining:

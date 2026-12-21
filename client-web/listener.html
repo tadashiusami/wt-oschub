@@ -2,21 +2,25 @@
 <html lang="ja">
 <head>
   <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>OSC Hub Listener — SuperSonic</title>
   <!--
-    SuperSonicのスクリプトを読み込む。
-    postMessageモード（既定）はCOOP/COEPヘッダー不要。
-    SABモード（最低レイテンシ）を使う場合は Nginx に
-      Cross-Origin-Opener-Policy: same-origin
-      Cross-Origin-Embedder-Policy: require-corp
-    を追加してこのページを配信すること。
+    SuperSonic（ブラウザ上の scsynth）でハブの /listen/ メッセージを鳴らすリスナーページ。
 
-    TODO: SuperSonicの実際のスクリプトURLに差し替える。
+    SuperSonic はこのページと同じオリジンの /supersonic/ から読み込む
+    （GitHub Releases の supersonic.zip を展開したもの）。
+    COOP/COEP ヘッダーがなければ postMessage モード、あれば SAB モードで動く。
+
+    WebTransport はこのページのホスト名の :8443 に接続する。
+    Cloudflare 経由のホスト（UDP を通さない）ではなく、サーバー直結のホストから配信すること。
+
+    URL で初期値を指定できる:  listener.html?id=<セッションID>&port=8443&host=<ハブのホスト>
   -->
-  <script src="/supersonic/supersonic.js"></script>
   <style>
     body { font-family: monospace; background: #111; color: #ccc; padding: 20px; }
+    input { background: #222; color: #eee; border: 1px solid #444; padding: 4px; }
     button { font-size: 1.2em; padding: 10px 24px; margin-right: 10px; cursor: pointer; }
+    button:disabled { cursor: default; opacity: .5; }
     #status { margin: 12px 0; }
     #log { border: 1px solid #333; height: 320px; overflow-y: scroll;
            padding: 8px; background: #000; font-size: 11px; }
@@ -29,228 +33,249 @@
   <h2>OSC Hub リスナー</h2>
 
   <label>Hub アドレス:
-    <input id="hubHost" value="" placeholder="oschub.asia" style="width:200px">
+    <input id="hubHost" value="" placeholder="(このページのホスト)" style="width:200px">
     :<input id="hubPort" value="8443" style="width:60px">
   </label>
   &nbsp;
   <label>Session ID:
-    <input id="sessionId" value="12345" style="width:80px">
+    <input id="sessionId" value="" style="width:120px">
   </label>
   <br><br>
 
-  <button id="btnListen" onclick="startListening()">聴く</button>
-  <button onclick="stopListening()" disabled id="btnStop">停止</button>
+  <button id="btnListen">聴く</button>
+  <button id="btnStop" disabled>停止</button>
   <label style="margin-left:16px">音量:
-    <input type="range" id="volume" min="0" max="1" step="0.01" value="0.8"
-           oninput="setVolume(this.value)" disabled>
+    <input type="range" id="volume" min="0" max="1" step="0.01" value="0.8">
+  </label>
+  <label style="margin-left:16px">
+    <input type="checkbox" id="showOsc"> 受信OSCを表示
   </label>
 
   <div id="status">状態: 待機中</div>
   <div id="log"></div>
 
-  <script>
+  <script type="module">
+    import { SuperSonic } from "/supersonic/supersonic.js";
+
+    // ───────────────────── 定数 ──────────────────────────────────
+    // パフォーマーは sclang と同じく既定グループ 1 に /s_new する前提
+    // （例: /listen/s_new \sine 10001 0 1 ...）。scsynth 単体には
+    // グループ 1 がないので、sclang と同じようにここで作る。
+    const DEFAULT_GROUP_ID = 1;
+    const MASTER_GROUP_ID  = 9999;  // ルートの末尾。パフォーマーの音より後に処理される
+    const MASTER_NODE_ID   = 9998;  // Limiter + 音量（sonic-pi-mixer）
+    const MASTER_DEF       = "sonic-pi-mixer"; // バス0を読み、Limiter を通して ReplaceOut で書き戻す
+
     // ───────────────────── 状態 ──────────────────────────────────
-    let transport   = null;
-    let masterGroup = null;   // tail グループ (Limiter + ゲイン)
-    const MASTER_GROUP_ID = 9999;
-    const MASTER_NODE_ID  = 9998;   // Limiter+Gain Synth
+    let sonic     = null;
+    let transport = null;
+    let dispatchChain = Promise.resolve();  // 受信順を保つための直列キュー
+    let received  = 0;
+
+    const $ = (id) => document.getElementById(id);
 
     function log(msg, cls = '') {
-      const el = document.getElementById('log');
-      el.innerHTML += `<div class="${cls}">[${new Date().toLocaleTimeString()}] ${msg}</div>`;
+      const el = $('log');
+      const div = document.createElement('div');
+      if (cls) div.className = cls;
+      div.textContent = `[${new Date().toLocaleTimeString()}] ${msg}`;
+      el.appendChild(div);
+      while (el.childNodes.length > 500) el.removeChild(el.firstChild);
       el.scrollTop = el.scrollHeight;
     }
-    function setStatus(msg) { document.getElementById('status').textContent = '状態: ' + msg; }
+    function setStatus(msg) { $('status').textContent = '状態: ' + msg; }
+    function volume() { return parseFloat($('volume').value); }
+
+    // URL の ?id= / ?port= / ?host= を初期値に使う
+    {
+      const q = new URLSearchParams(location.search);
+      if (q.get('id'))   $('sessionId').value = q.get('id');
+      if (q.get('port')) $('hubPort').value   = q.get('port');
+      if (q.get('host')) $('hubHost').value   = q.get('host');
+    }
+
+    if (typeof WebTransport === 'undefined') {
+      log('このブラウザは WebTransport に対応していません（Chrome、Edge、Firefox、Safari 26.4 以降が必要）', 'err');
+      $('btnListen').disabled = true;
+    }
 
     // ───────────────────── SuperSonic 初期化 ─────────────────────
     async function initSuperSonic() {
-      // ブラウザは ユーザー操作なしに AudioContext を起こせないため
-      // ボタンクリックのコールバック内でここを呼ぶ。
-      //
-      // TODO: SuperSonic の実際の API に合わせて修正すること。
-      //   現在は supersonic.js が window.sonic を公開する前提で書いている。
-      if (typeof sonic === 'undefined') {
-        throw new Error('SuperSonic (sonic) が読み込まれていません');
+      if (sonic) {
+        // 2回目以降：止めていたオーディオを再開するだけ
+        await sonic.resume();
+        return;
       }
+      sonic = new SuperSonic({ baseURL: "/supersonic/" });
+
+      // 'setup' は初回起動時と、エンジンが作り直されたとき（モバイルの復帰など）に呼ばれる
+      sonic.on('setup', async () => {
+        sonic.send('/g_new', DEFAULT_GROUP_ID, 0, 0);   // addToHead of root
+        sonic.send('/g_new', MASTER_GROUP_ID, 1, 0);    // addToTail of root
+        await sonic.loadSynthDef(MASTER_DEF);
+        sonic.send('/s_new', MASTER_DEF, MASTER_NODE_ID, 0, MASTER_GROUP_ID,
+                   'in_bus', 0, 'out_bus', 0, 'amp', volume());
+      });
+
+      // scsynth からの /fail を表示（SynthDef not found など）
+      sonic.on('in', (msg) => {
+        if (Array.isArray(msg) && msg[0] === '/fail') {
+          log(`scsynth: ${msg.slice(1).join(' ')}`, 'err');
+        }
+      });
+      sonic.on('error', (e) => log(`SuperSonic エラー: ${e?.message ?? e}`, 'err'));
+
       await sonic.init();
-      log('SuperSonic 初期化完了', 'ok');
-
-      // tail グループ (master) を作成
-      // /g_new  groupID  addAction  targetID
-      //   addAction 3 = addToTail of target (rootNode = 0)
-      await sonic.sendOSC(buildOSC('/g_new', ['i', MASTER_GROUP_ID, 'i', 3, 'i', 0]));
-
-      // マスター Limiter + ゲイン SynthDef を送る
-      // （SynthDef のバイナリは事前に生成して base64 などで埋め込む想定）
-      // await sonic.sendOSC(buildDRecv(MASTER_SYNTHDEF_BYTES));
-      // await sonic.sendOSC(buildSNew('masterLimiter', MASTER_NODE_ID, 3, MASTER_GROUP_ID, []));
+      log(`SuperSonic 起動（mode: ${sonic.mode}）`, 'ok');
     }
 
     // ───────────────────── WebTransport 接続 ─────────────────────
     async function startListening() {
-      document.getElementById('btnListen').disabled = true;
+      const session = $('sessionId').value.trim();
+      if (!session) { log('Session ID を入力してください', 'err'); return; }
+
+      $('btnListen').disabled = true;
       try {
         setStatus('SuperSonic を起動中…');
         await initSuperSonic();
 
-        const host    = document.getElementById('hubHost').value || window.location.hostname;
-        const port    = document.getElementById('hubPort').value;
-        const session = document.getElementById('sessionId').value;
-        const url     = `https://${host}:${port}/join?id=${encodeURIComponent(session)}&role=listener`;
+        const host = $('hubHost').value.trim() || location.hostname;
+        const port = $('hubPort').value.trim() || '8443';
+        const url  = `https://${host}:${port}/join?id=${encodeURIComponent(session)}&role=listener`;
 
-        setStatus(`接続中: ${url}`);
+        setStatus('接続中…');
         log(`WebTransport → ${url}`);
 
-        transport = new WebTransport(url);
-        await transport.ready;
+        dispatchChain = Promise.resolve();
+        received = 0;
+        const t = new WebTransport(url);
+        transport = t;
+        await t.ready;
 
-        setStatus('接続済み — 音声待機中');
-        log('接続確立', 'ok');
-        document.getElementById('btnStop').disabled = false;
-        document.getElementById('volume').disabled = false;
+        setStatus(`接続済み（セッション ${session}）— 演奏を待っています`);
+        log('接続しました。ハブが保存している SynthDef があれば先に届きます', 'ok');
+        $('btnStop').disabled = false;
 
-        // ストリーム受信ループを開始（全OSCはストリームで届く）
-        receiveStreams();
+        t.closed
+          .then(() => { if (transport === t) onDisconnected('ハブとの接続が閉じられました'); })
+          .catch((e) => { if (transport === t) onDisconnected(`接続が切れました: ${e.message}`); });
 
+        receiveStreams(t);
       } catch (e) {
         log(`エラー: ${e.message}`, 'err');
         setStatus('接続失敗');
-        document.getElementById('btnListen').disabled = false;
+        transport = null;
+        $('btnListen').disabled = false;
       }
     }
 
-    function stopListening() {
-      if (transport) {
-        transport.close();
-        transport = null;
+    function onDisconnected(msg) {
+      log(msg, 'err');
+      transport = null;
+      setStatus('切断');
+      $('btnListen').disabled = false;
+      $('btnStop').disabled = true;
+    }
+
+    async function stopListening() {
+      const t = transport;
+      transport = null;
+      if (t) { try { t.close(); } catch {} }
+      if (sonic) {
+        sonic.send('/g_freeAll', DEFAULT_GROUP_ID);  // 鳴っている音を止める
+        try { await sonic.suspend(); } catch {}
       }
       setStatus('停止');
-      document.getElementById('btnListen').disabled = false;
-      document.getElementById('btnStop').disabled = true;
-      document.getElementById('volume').disabled = true;
-    }
-
-    function setVolume(v) {
-      // マスターゲインを n_set で調整
-      // TODO: SuperSonic の n_set API に合わせる
-      // sonic.sendOSC(buildOSC('/n_set', ['i', MASTER_NODE_ID, 's', 'amp', 'f', parseFloat(v)]));
-      log(`音量: ${v}`);
+      log('停止しました');
+      $('btnListen').disabled = false;
+      $('btnStop').disabled = true;
     }
 
     // ───────────────────── ストリーム受信 ────────────────────────
     //
-    // Hub はメッセージを「4バイト big-endian 長さ + OSCバイト列」の形式で送る。
-    // 1本のストリームに対して1メッセージ（end_stream=true）なので、
-    // 1ストリーム読み取りごとに先頭4バイトを長さとして除き、
-    // 残りを sendOSC() に渡す。
+    // ハブは 1 メッセージを 1 本の単方向ストリームで送る（end_stream）。
+    // 中身は「4バイト big-endian の長さ + OSC バイト列」。
     //
-    async function receiveStreams() {
-      const reader = transport.incomingUnidirectionalStreams.getReader();
+    // ストリーム同士は QUIC 上で順序が保証されないので、各ストリームの
+    // 読み取りは並行に進めつつ、scsynth へ渡すのは届いた（開かれた）順に
+    // 直列化する。/d_recv より先に /s_new が渡って
+    // 「SynthDef not found」になるのを防ぐため。
+    //
+    async function receiveStreams(t) {
+      const reader = t.incomingUnidirectionalStreams.getReader();
       try {
         while (true) {
           const { value: stream, done } = await reader.read();
           if (done) break;
-          handleStream(stream);
+          const bytes = readStream(stream);              // 読み取りは並行
+          dispatchChain = dispatchChain                  // 渡すのは順番どおり
+            .then(() => bytes)
+            .then((buf) => { if (transport === t) handleFrame(buf); })
+            .catch((e) => log(`ストリーム処理エラー: ${e.message}`, 'err'));
         }
       } catch (e) {
-        log(`ストリーム受信エラー: ${e.message}`, 'err');
+        if (transport === t) log(`ストリーム受信エラー: ${e.message}`, 'err');
       }
     }
 
-    async function handleStream(stream) {
+    async function readStream(stream) {
       const sReader = stream.getReader();
       const chunks  = [];
+      let total = 0;
       try {
         while (true) {
           const { value, done } = await sReader.read();
           if (done) break;
           chunks.push(value);
+          total += value.length;
         }
       } finally {
         sReader.releaseLock();
       }
-
-      // チャンクを結合
-      const total    = chunks.reduce((n, c) => n + c.length, 0);
-      const buf      = new Uint8Array(total);
-      let   offset   = 0;
+      const buf = new Uint8Array(total);
+      let offset = 0;
       for (const c of chunks) { buf.set(c, offset); offset += c.length; }
-
-      // 先頭4バイトが長さプレフィックス
-      if (buf.length < 4) return;
-      const dataLen = new DataView(buf.buffer).getUint32(0, false); // big-endian
-      const oscData = buf.slice(4, 4 + dataLen);
-      if (oscData.length < dataLen) {
-        log(`データ不足: 期待 ${dataLen} バイト、取得 ${oscData.length} バイト`, 'err');
-        return;
-      }
-
-      await dispatchOSC(oscData);
+      return buf;
     }
 
-    // ───────────────────── OSC 処理 ──────────────────────────────
-    async function dispatchOSC(data) {
-      // OSCアドレスを簡易取得してログ表示（デバッグ用）
-      const addr = readOscAddress(data);
-      log(`OSC ${addr} (${data.length} bytes)`, 'osc');
-
-      // TODO: SuperSonic の実際の sendOSC API に合わせること。
-      //   sonic.sendOSC(data) が Uint8Array を直接受け取ることを想定。
+    function handleFrame(buf) {
+      if (buf.length < 4) return;
+      const dataLen = new DataView(buf.buffer, buf.byteOffset, buf.byteLength).getUint32(0, false);
+      if (buf.length < 4 + dataLen) {
+        log(`データ不足: 期待 ${dataLen} バイト、取得 ${buf.length - 4} バイト`, 'err');
+        return;
+      }
+      const oscData = buf.slice(4, 4 + dataLen);
+      received++;
+      if ($('showOsc').checked) {
+        log(`OSC ${readOscAddress(oscData)} (${oscData.length} bytes)`, 'osc');
+      } else if (received === 1) {
+        log('OSC の受信を始めました', 'osc');
+      }
       try {
-        if (typeof sonic !== 'undefined') {
-          await sonic.sendOSC(data);
-        }
+        sonic.sendOSC(oscData);
       } catch (e) {
         log(`sendOSC エラー: ${e.message}`, 'err');
       }
     }
 
-    // OSCアドレス文字列をバイト列から取り出す（表示用）
+    // OSC アドレス文字列をバイト列から取り出す（表示用）
     function readOscAddress(data) {
-      if (data[0] === 0x23) return '#bundle';  // '#' = bundle
+      if (data[0] === 0x23) return '#bundle';  // '#'
       let end = 0;
       while (end < data.length && data[end] !== 0) end++;
       try { return new TextDecoder().decode(data.slice(0, end)); }
       catch { return '(unknown)'; }
     }
 
-    // ───────────────────── OSCビルダー（参考実装） ───────────────
-    // SuperSonicのsendOSCがバイト列でなくオブジェクトを受け取る場合は不要。
-    // 以下は生バイト列を組み立てる際の参考。
-
-    function padTo4(arr) {
-      while (arr.length % 4 !== 0) arr.push(0);
-      return arr;
-    }
-    function encodeString(s) {
-      const bytes = [...new TextEncoder().encode(s), 0];
-      return padTo4(bytes);
-    }
-
-    function buildOSC(address, args) {
-      // args は ['i', 1, 'f', 2.5, 's', 'name'] の交互配列
-      let typeTag = ',';
-      const argBufs = [];
-      for (let i = 0; i < args.length; i += 2) {
-        const t = args[i], v = args[i + 1];
-        typeTag += t;
-        const ab = new ArrayBuffer(4);
-        const dv = new DataView(ab);
-        if (t === 'i') dv.setInt32(0, v, false);
-        else if (t === 'f') dv.setFloat32(0, v, false);
-        else if (t === 's') { argBufs.push(new Uint8Array(encodeString(v))); continue; }
-        argBufs.push(new Uint8Array(ab));
+    // ───────────────────── UI ────────────────────────────────────
+    $('btnListen').addEventListener('click', startListening);
+    $('btnStop').addEventListener('click', stopListening);
+    $('volume').addEventListener('input', () => {
+      if (sonic && sonic.initialized) {
+        try { sonic.send('/n_set', MASTER_NODE_ID, 'amp', volume()); } catch {}
       }
-      const addrBytes = new Uint8Array(encodeString(address));
-      const tagBytes  = new Uint8Array(encodeString(typeTag));
-      const total = addrBytes.length + tagBytes.length + argBufs.reduce((n, b) => n + b.length, 0);
-      const out   = new Uint8Array(total);
-      let off = 0;
-      out.set(addrBytes, off); off += addrBytes.length;
-      out.set(tagBytes, off);  off += tagBytes.length;
-      for (const b of argBufs) { out.set(b, off); off += b.length; }
-      return out;
-    }
+    });
   </script>
 </body>
 </html>
