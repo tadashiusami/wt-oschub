@@ -1,6 +1,6 @@
 # WebTransport OSC Hub
 
-A low-latency, bidirectional OSC relay system for SuperCollider using WebTransport (HTTP/3).
+A low-latency OSC relay system for SuperCollider performers and browser-based listeners using WebTransport (HTTP/3).
 
 ## Features
 
@@ -10,15 +10,26 @@ A low-latency, bidirectional OSC relay system for SuperCollider using WebTranspo
 - **Session Isolation**: Supports multiple independent sessions using Session IDs.
 - **Join/Leave Notifications**: Hub broadcasts `/hub/join <name>` and `/hub/leave <name>` when participants enter or exit a session.
 - **No-Rewrite Mode**: `--no-rewrite` flag passes OSC frames verbatim without address rewriting.
+- **SuperSonic Listener Support**: Performers can send scsynth commands to browser-based listeners running SuperSonic (an in-browser scsynth). The Hub routes these on a dedicated listener path, stores SynthDefs, and replays them to late-joining listeners.
 
 ## System Architecture
 
 | Component | Description |
 |-----------|-------------|
-| **Hub Server** (`wt_oschub.py`) | A Python server (aioquic) that relays OSC between clients |
+| **Hub Server** (`wt_oschub.py`) | A Python server (aioquic) that relays OSC between clients. Manages performer/listener roles, stores SynthDefs for replay. |
 | **Python Bridge** (`local.py`) | A Python CLI bridge — connects SC directly to the Hub (no browser needed) |
-| **Web Client** (`index.html`) | A browser-based transport that connects to the Hub |
+| **Performer Web Client** (`index.html`) | A browser-based transport that connects to the Hub as a performer |
 | **Local Bridge** (`bridge.js`) | A Node.js bridge connecting SuperCollider (UDP) and the Web Client (WebSocket) |
+| **Listener Page** (`listener.html`) | Connects to the Hub as a listener, runs SuperSonic, plays received scsynth commands. No bridge.js required. |
+
+## Roles: Performers and Listeners
+
+The Hub distinguishes two roles via the `role=` query parameter:
+
+| Role | URL parameter | Can send | Can receive | Requires bridge.js |
+|------|--------------|----------|-------------|--------------------|
+| Performer | `role=performer` (default) | Yes | Yes (from other performers) | Yes |
+| Listener | `role=listener` | No (dropped) | Yes (from performers, via stream) | No |
 
 ## Demo
 
@@ -34,10 +45,18 @@ A public demo Hub is available at `connect.oschub.asia` (port `8443`). Note that
 - Public server with a fixed IP/Domain
 - Valid TLS certificate (e.g., Let's Encrypt)
 
-### For Participants
+### For Performers
 - SuperCollider (any environment using scsynth as the audio engine)
 - **Option A — Python CLI Bridge** (`local.py`): Python 3.10+ and `pip install aioquic`
-- **Option B — Browser + Node.js Bridge**: Node.js (for `bridge.js`) and a WebTransport-capable browser: Chrome 97+, Edge 98+, Firefox 115+, Opera 83+ (Safari is not currently supported)
+- **Option B — Browser + Node.js Bridge**: Node.js (for `bridge.js`) and a WebTransport-capable browser: Chrome 97+, Edge 98+, Firefox 115+, Opera 83+
+
+### For Listeners
+- A WebTransport-capable browser
+  - Chrome 97+, Edge 98+, Firefox 115+, Opera 83+
+  - **Safari**: WebTransport available without flags on iOS/macOS 26.4 (March 2026) or later
+- SuperSonic (loaded in `listener.html` — no installation required)
+
+> **Note on iOS:** Audio stops when the screen locks or the app moves to the background. Keep the screen on during a performance.
 
 ## Repository Structure
 
@@ -46,9 +65,10 @@ A public demo Hub is available at `connect.oschub.asia` (port `8443`). Note that
 ├── server/
 │   └── wt_oschub.py       # Hub relay server
 ├── bridge-local/
-│   └── bridge.js          # Local UDP-WebSocket bridge (Option B)
+│   └── bridge.js          # Local UDP-WebSocket bridge (Option B, performers only)
 ├── client-web/
-│   └── index.html         # Web client interface (Option B)
+│   ├── index.html         # Performer web client (Option B)
+│   └── listener.html      # Listener page (SuperSonic, no bridge.js needed)
 ├── local.py               # Python CLI bridge (Option A — no browser needed)
 ├── .gitignore             # Git ignore settings
 ├── LICENSE                # GNU GPL v3 License
@@ -123,9 +143,11 @@ systemctl enable --now wt-oschub.timer
 
 ### B. For the Session Manager
 
-Share the Web Client URL and a unique Session ID with all participants. Session IDs must not exceed 64 characters.
+Share the Web Client URL (`index.html`) and a unique Session ID with performers.  
+Share the Listener URL (`listener.html`) and the same Session ID with listeners.  
+Session IDs must not exceed 64 characters.
 
-### C. For Participants
+### C. For Performers
 
 #### 1. SuperCollider Setup
 
@@ -291,11 +313,11 @@ On connect, the console prints your assigned name and ID. OSC routing (datagram 
 
 Open the Web Client URL in a WebTransport-capable browser. Enter the Session ID (must not exceed 64 characters), optionally your display name (must not contain `/` or exceed 64 characters), the Hub Port (default: `8443`, must match `--port`), and the Bridge Port (default: `8080`, must match `--ws-port`). Then click **Connect All**. Your Client ID and display name will be shown once connected. If the connection drops, the client reconnects automatically with exponential backoff (1 s → 30 s).
 
-#### 4. Sending OSC Messages
+#### 4. Sending OSC Messages to Other Performers
 
-Once all participants are connected, OSC messages sent to `~bridge` are relayed to all participants' scsynth instances. Below is a basic example using sclang:
+OSC messages sent to `~bridge` **without** a `/listen/` prefix are relayed to all other performers' scsynth instances.
 
-> **Note:** Node IDs are shared across all participants in a session. Using the same ID (e.g., `11000`) from multiple participants will cause conflicts — one participant's `/n_set` or `/n_free` will affect another's node. Consider partitioning ID ranges per participant (e.g. derived from client ID), using Groups (`/g_new`) to isolate each participant's nodes, or designating a single sender who controls all node IDs.
+> **Node ID assignment:** On connect, the Hub assigns each performer a node ID range based on connection order (1st: 10000–19999, 2nd: 20000–29999, …). The range is delivered in the `/welcome` message as the 3rd and 4th arguments. Stay within your assigned range to avoid conflicts.
 
 ```supercollider
 // Target: the local Node.js bridge
@@ -396,9 +418,52 @@ OSCdef(\pingReply, { |msg|
 // ~pingRoutine.stop;
 ```
 
+#### 6. Sending OSC to SuperSonic Listeners
+
+Prefix any OSC address with `/listen/` to route it to browser listeners running SuperSonic. The Hub strips the prefix before forwarding, so listeners receive the raw scsynth command.
+
+```supercollider
+~bridge = NetAddr("127.0.0.1", 57121);
+
+// Send SynthDef to listeners (stored by Hub and replayed to late-joiners)
+~def = SynthDef(\sine, {|freq=440, amp=0.2|
+    Out.ar(0, SinOsc.ar(freq, 0, amp).dup)
+});
+~bridge.sendMsg('/listen/d_recv', ~def.asBytes);
+
+// Trigger a note (use your assigned node ID range, e.g. 10001–19999 for the 1st performer)
+~bridge.sendMsg('/listen/s_new', \sine, 10001, 0, 1, \freq, 432);
+
+// Change a parameter
+~bridge.sendMsg('/listen/n_set', 10001, \freq, 648);
+
+// Free the node
+~bridge.sendMsg('/listen/n_free', 10001);
+```
+
+**What the Hub does with `/listen/` messages:**
+
+| Address prefix | Hub action |
+|----------------|-----------|
+| `/listen/d_recv` | Strips prefix, forwards to listeners via framed stream, **stores** for late-joiner replay |
+| `/listen/g_new`, `/listen/g_freeAll` | Strips prefix, forwards, **stores** in init set for late-joiner replay |
+| `/listen/s_new`, `/listen/n_set`, etc. | Strips prefix, forwards to listeners only. Not stored. |
+
+> **Timetag note:** Listener browsers and performer machines have independent clocks. For timetag-sensitive bundles, either (a) send without timetags and accept small timing drift, or (b) add 0.2–0.5 s of lead time and ensure machines are NTP-synced.
+
+#### D. For Listeners
+
+1. Open `listener.html` in a WebTransport-capable browser.
+2. Enter the Hub address and Session ID.
+3. Click **聴く** (Listen). This triggers `sonic.init()` — a user gesture is required for browser audio.
+4. The page connects as `role=listener`, receives OSC via WebTransport stream, and passes each message to `sonic.sendOSC()`.
+
+> **Stream framing:** All messages sent to listeners use a 4-byte big-endian length prefix. `listener.html` parses this automatically. If building your own listener page, strip the first 4 bytes to get the raw OSC byte string to pass to SuperSonic.
 ## Technical Notes
 
 ### Traffic Routing
+
+**Performer → Performer path** (no `/listen/` prefix):
 
 Messages are routed to **WebTransport Streams** if:
 - The message is an **OSC Bundle** (always sent via Stream for reliable timetag delivery)
@@ -406,6 +471,10 @@ Messages are routed to **WebTransport Streams** if:
 - Data size exceeds 1000 bytes
 
 Otherwise, **Datagrams** are used for minimum latency.
+
+**Performer → Listener path** (`/listen/` prefix):
+
+All messages use **WebTransport Streams** with a 4-byte big-endian length prefix. Using datagrams for listeners is avoided because SynthDef blobs can be several kilobytes, and mixing streams with datagrams risks `/d_recv` and `/s_new` arriving out of order, causing "SynthDef not found" in SuperSonic.
 
 ### Synchronizing Async Commands
 

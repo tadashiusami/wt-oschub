@@ -1,6 +1,6 @@
 """
 wt_oschub.py
-WebTransport (HTTP/3) OSC Relay Server
+WebTransport (HTTP/3) OSC Relay Server — with SuperSonic listener support
 License: GNU GPL v3
 """
 
@@ -18,16 +18,19 @@ from aioquic.asyncio.protocol import QuicConnectionProtocol
 from aioquic.quic.configuration import QuicConfiguration
 from aioquic.h3.connection import H3_ALPN, H3Connection
 from aioquic.h3.events import (
-    DatagramReceived, 
-    H3Event, 
-    HeadersReceived, 
+    DatagramReceived,
+    H3Event,
+    HeadersReceived,
     WebTransportStreamDataReceived
 )
 
 logger = logging.getLogger("oschub")
 
-MAX_NAME_LENGTH = 64       # max display name length in characters
+MAX_NAME_LENGTH = 64        # max display name length in characters
 MAX_SESSION_ID_LENGTH = 64  # max session ID length in characters
+NODE_ID_RANGE = 10000       # node ID range per performer (1st: 10000–19999, etc.)
+
+# ─────────────────────── OSC helper functions ───────────────────────
 
 def encode_varint(value: int) -> bytes:
     """Encodes an integer as a QUIC/HTTP3 variable-length integer."""
@@ -68,7 +71,10 @@ def rewrite_ping_to_reply(data: bytes) -> bytes:
         return data
 
 def parse_osc_address(data: bytes) -> str:
-    """Extracts the OSC address from a raw OSC message."""
+    """Extracts the OSC address from a raw OSC message.
+
+    Returns '' for bundles or malformed data.
+    """
     if not data or data[0:1] != b'/':
         return ''
     try:
@@ -85,19 +91,15 @@ def rewrite_osc_address(data: bytes, sender_name: str, original_address: str) ->
     OSC bundles are handled by rewrite_bundle.
     """
     try:
-        # Calculate the padded length of the original address
         orig_len = len(original_address.encode('utf-8')) + 1  # +1 for null terminator
         orig_padded = orig_len + (4 - orig_len % 4) % 4
 
-        # Build new address: /remote/<sender_name>/<original_address> (strip leading '/')
         new_address = f'/remote/{sender_name}/{original_address.lstrip("/")}'
         new_address_bytes = encode_osc_string(new_address)
 
-        # Return new address + everything after the original address
         return new_address_bytes + data[orig_padded:]
     except Exception:
         return data
-
 
 def rewrite_bundle(data: bytes, sender_name: str, _depth: int = 0) -> bytes:
     """Recursively rewrite OSC addresses within an OSC bundle.
@@ -127,9 +129,63 @@ def rewrite_bundle(data: bytes, sender_name: str, _depth: int = 0) -> bytes:
         result += struct.pack('>I', len(rewritten_elem)) + rewritten_elem
     return result
 
+def strip_listen_prefix(data: bytes) -> bytes:
+    """Rewrites /listen/XXX → /XXX in the OSC address field.
+
+    OSC strings are null-terminated and padded to a 4-byte boundary,
+    so the address field length may change. Everything after the address
+    (type tags, arguments) is preserved verbatim.
+    """
+    try:
+        end = data.index(b'\x00')
+        addr = data[:end].decode('utf-8', errors='replace')
+        if not addr.startswith('/listen/'):
+            return data
+        # '/listen/s_new' → '/s_new'  ('/listen' is 7 chars)
+        new_addr = addr[7:]
+        if not new_addr.startswith('/'):
+            new_addr = '/' + new_addr
+        new_bytes = new_addr.encode('utf-8') + b'\x00'
+        old_field_len = ((end + 1) + 3) // 4 * 4
+        new_field_len = (len(new_bytes) + 3) // 4 * 4
+        new_padded = new_bytes.ljust(new_field_len, b'\x00')
+        return new_padded + data[old_field_len:]
+    except Exception:
+        return data
+
+def frame_message(data: bytes) -> bytes:
+    """Prepend a 4-byte big-endian length prefix for stream framing.
+
+    All messages sent to listeners use this format so the listener page
+    can reliably split the byte stream into individual OSC messages.
+    """
+    return struct.pack('>I', len(data)) + data
+
+
+# ─────────────────────── Session state ──────────────────────────────
+
+class SessionState:
+    """Server-side state kept per session for SuperSonic listener support."""
+
+    def __init__(self):
+        # /d_recv messages stored by content hash (deduplicated)
+        self.synthdefs: dict[bytes, bytes] = {}
+        # /g_new, /g_freeAll etc. — ordered, deduplicated
+        self.init_msgs: list[bytes] = []
+        # Number of performers ever connected (used for node ID range assignment)
+        self.performer_count: int = 0
+
+_session_state: dict[str, SessionState] = defaultdict(SessionState)
+
+
+# ─────────────────────── Protocol ───────────────────────────────────
+
 class OSCHubProtocol(QuicConnectionProtocol):
-    # {session_id: {client_id: protocol}}
+    # {session_id: {client_id: protocol}}  — performers only
     sessions = defaultdict(dict)
+
+    # {session_id: set of listener protocol instances}
+    _listeners: dict[str, set] = defaultdict(set)
 
     # Configurable limits (set from main() after arg parsing)
     max_msg_size: int = 65536  # bytes
@@ -142,111 +198,26 @@ class OSCHubProtocol(QuicConnectionProtocol):
         self.session_id = None
         self.client_id = None
         self.display_name = None
+        self.role: str = "performer"       # "performer" | "listener"
+        self.node_id_base: int | None = None
         self.webtransport_stream_id = None
         self._rate_count = 0
         self._rate_window = 0.0
-        self._stream_buffers: dict = {}  # {stream_id: bytes}
+        self._stream_buffers: dict = {}    # {stream_id: bytes}
+
+    # ── Event dispatch ───────────────────────────────────────────────
 
     def quic_event_received(self, event: H3Event):
         if self._http is None:
             return
 
         for http_event in self._http.handle_event(event):
-            # 1. Establish WebTransport session via CONNECT request
             if isinstance(http_event, HeadersReceived):
-                headers = dict(http_event.headers)
-                path = headers.get(b":path", b"/").decode()
-                params = parse_qs(urlparse(path).query)
-                session_id = params.get('id', [''])[0].strip()
+                self._on_connect(http_event)
 
-                if not session_id:
-                    continue
-
-                if len(session_id) > MAX_SESSION_ID_LENGTH:
-                    self._http.send_headers(
-                        stream_id=http_event.stream_id,
-                        headers=[(b":status", b"400")]
-                    )
-                    self.transmit()
-                    logger.warning(f"[!] Rejected session ID: too long ({len(session_id)} chars, max {MAX_SESSION_ID_LENGTH})")
-                    continue
-
-                self.webtransport_stream_id = http_event.stream_id
-
-                # Generate a unique client ID within the session (max 10 attempts)
-                existing_ids = set(self.sessions[session_id].keys())
-                for _ in range(10):
-                    self.client_id = generate_client_id()
-                    if self.client_id not in existing_ids:
-                        break
-                else:
-                    self._http.send_headers(
-                        stream_id=http_event.stream_id,
-                        headers=[(b":status", b"503")]
-                    )
-                    self.transmit()
-                    logger.warning(f"[!] Could not assign unique client ID in session '{session_id}' — rejected")
-                    continue
-
-                # Determine display name (default: assigned client ID)
-                raw_name = params.get('name', [''])[0].strip()
-                display_name = raw_name if raw_name else self.client_id
-
-                # Reject names that are too long or contain '/' — corrupts OSC address rewriting
-                if len(display_name) > MAX_NAME_LENGTH:
-                    self._http.send_headers(
-                        stream_id=http_event.stream_id,
-                        headers=[(b":status", b"400")]
-                    )
-                    self.transmit()
-                    logger.warning(f"[!] Rejected name: too long ({len(display_name)} chars, max {MAX_NAME_LENGTH})")
-                    continue
-
-                if '/' in display_name:
-                    self._http.send_headers(
-                        stream_id=http_event.stream_id,
-                        headers=[(b":status", b"400")]
-                    )
-                    self.transmit()
-                    logger.warning(f"[!] Rejected name '{display_name}': '/' not allowed in names")
-                    continue
-
-                # Reject duplicate display names within the session
-                existing_names = {p.display_name for p in self.sessions[session_id].values()}
-                if display_name in existing_names:
-                    self._http.send_headers(
-                        stream_id=http_event.stream_id,
-                        headers=[(b":status", b"409")]
-                    )
-                    self.transmit()
-                    logger.warning(f"[!] Rejected duplicate name '{display_name}' in session '{session_id}'")
-                    continue
-
-                self.session_id = session_id
-                self.display_name = display_name
-                self.sessions[self.session_id][self.client_id] = self
-
-                # Accept the WebTransport session
-                self._http.send_headers(
-                    stream_id=http_event.stream_id,
-                    headers=[
-                        (b":status", b"200"),
-                        (b"sec-webtransport-http3-draft", b"draft02")
-                    ]
-                )
-
-                # Send /welcome with client ID and display name to this client only
-                welcome_msg = build_osc_message('/welcome', self.client_id, self.display_name)
-                self._send_to_self_stream(welcome_msg)
-
-                # Notify existing clients of the new participant
-                join_msg = build_osc_message('/hub/join', self.display_name)
-                self._broadcast_raw(join_msg)
-
-                logger.info(f"--- [JOIN] Session: {self.session_id} | ID: {self.client_id} | Name: {self.display_name} ---")
-
-            # 2. Handle Datagrams (Low-latency OSC)
             elif isinstance(http_event, DatagramReceived):
+                if self.role == "listener":
+                    return  # listeners are receive-only
                 if not self._check_limits(http_event.data):
                     continue
                 address = parse_osc_address(http_event.data)
@@ -255,17 +226,20 @@ class OSCHubProtocol(QuicConnectionProtocol):
                     self._handle_who()
                 elif address == '/ping':
                     self._handle_ping(http_event.data)
+                elif address.startswith('/listen/'):
+                    self._route_to_listeners(http_event.data, address)
                 else:
                     self.broadcast_data(http_event.data, is_datagram=True)
 
-            # 3. Handle Unidirectional Streams (Reliable OSC — SynthDef, Buffer, Sync)
-            # Buffer fragments per stream_id until stream_ended=True
             elif isinstance(http_event, WebTransportStreamDataReceived):
+                if self.role == "listener":
+                    return  # listeners are receive-only
                 sid = http_event.stream_id
                 buf = self._stream_buffers.get(sid, b'') + http_event.data
                 if len(buf) > OSCHubProtocol.max_msg_size:
                     logger.warning(
-                        f"[LIMIT] Stream buffer overflow ({len(buf)} bytes) from '{self.display_name}' — dropped"
+                        f"[LIMIT] Stream buffer overflow ({len(buf)} bytes) "
+                        f"from '{self.display_name}' — dropped"
                     )
                     self._stream_buffers.pop(sid, None)
                     continue
@@ -281,14 +255,211 @@ class OSCHubProtocol(QuicConnectionProtocol):
                     self._handle_who()
                 elif address == '/ping':
                     self._handle_ping(buf)
+                elif address.startswith('/listen/'):
+                    self._route_to_listeners(buf, address)
                 else:
                     self.broadcast_data(buf, is_datagram=False)
+
+    # ── Connection setup ─────────────────────────────────────────────
+
+    def _on_connect(self, http_event: HeadersReceived):
+        headers = dict(http_event.headers)
+        path = headers.get(b":path", b"/").decode()
+        params = parse_qs(urlparse(path).query)
+
+        session_id = params.get('id', [''])[0].strip()
+        if not session_id:
+            return
+
+        if len(session_id) > MAX_SESSION_ID_LENGTH:
+            self._http.send_headers(
+                stream_id=http_event.stream_id,
+                headers=[(b":status", b"400")]
+            )
+            self.transmit()
+            logger.warning(
+                f"[!] Rejected session ID: too long ({len(session_id)} chars, "
+                f"max {MAX_SESSION_ID_LENGTH})"
+            )
+            return
+
+        role_param = params.get('role', ['performer'])[0].strip()
+        self.role = role_param if role_param in ("performer", "listener") else "performer"
+
+        self.session_id = session_id
+        self.webtransport_stream_id = http_event.stream_id
+
+        if self.role == "listener":
+            self._on_connect_listener(http_event, params)
+        else:
+            self._on_connect_performer(http_event, params)
+
+    def _on_connect_performer(self, http_event, params):
+        # Generate a unique client ID within the session
+        existing_ids = set(self.sessions[self.session_id].keys())
+        for _ in range(10):
+            self.client_id = generate_client_id()
+            if self.client_id not in existing_ids:
+                break
+        else:
+            self._http.send_headers(
+                stream_id=http_event.stream_id,
+                headers=[(b":status", b"503")]
+            )
+            self.transmit()
+            logger.warning(
+                f"[!] Could not assign unique client ID in session "
+                f"'{self.session_id}' — rejected"
+            )
+            return
+
+        raw_name = params.get('name', [''])[0].strip()
+        display_name = raw_name if raw_name else self.client_id
+
+        if len(display_name) > MAX_NAME_LENGTH:
+            self._http.send_headers(
+                stream_id=http_event.stream_id,
+                headers=[(b":status", b"400")]
+            )
+            self.transmit()
+            logger.warning(
+                f"[!] Rejected name: too long ({len(display_name)} chars, "
+                f"max {MAX_NAME_LENGTH})"
+            )
+            return
+
+        if '/' in display_name:
+            self._http.send_headers(
+                stream_id=http_event.stream_id,
+                headers=[(b":status", b"400")]
+            )
+            self.transmit()
+            logger.warning(
+                f"[!] Rejected name '{display_name}': '/' not allowed in names"
+            )
+            return
+
+        existing_names = {p.display_name for p in self.sessions[self.session_id].values()}
+        if display_name in existing_names:
+            self._http.send_headers(
+                stream_id=http_event.stream_id,
+                headers=[(b":status", b"409")]
+            )
+            self.transmit()
+            logger.warning(
+                f"[!] Rejected duplicate name '{display_name}' in session "
+                f"'{self.session_id}'"
+            )
+            return
+
+        self.display_name = display_name
+        self.sessions[self.session_id][self.client_id] = self
+
+        # Assign node ID range
+        state = _session_state[self.session_id]
+        state.performer_count += 1
+        self.node_id_base = NODE_ID_RANGE * state.performer_count
+
+        self._http.send_headers(
+            stream_id=http_event.stream_id,
+            headers=[
+                (b":status", b"200"),
+                (b"sec-webtransport-http3-draft", b"draft02")
+            ]
+        )
+
+        welcome_msg = build_osc_message(
+            '/welcome', self.client_id, self.display_name,
+            str(self.node_id_base), str(self.node_id_base + NODE_ID_RANGE - 1)
+        )
+        self._send_to_self_stream(welcome_msg)
+
+        join_msg = build_osc_message('/hub/join', self.display_name)
+        self._broadcast_raw(join_msg)
+
+        logger.info(
+            f"[JOIN] performer session={self.session_id} "
+            f"id={self.client_id} name={self.display_name} "
+            f"node_range={self.node_id_base}–{self.node_id_base + NODE_ID_RANGE - 1}"
+        )
+
+    def _on_connect_listener(self, http_event, params):
+        self._listeners[self.session_id].add(self)
+
+        self._http.send_headers(
+            stream_id=http_event.stream_id,
+            headers=[
+                (b":status", b"200"),
+                (b"sec-webtransport-http3-draft", b"draft02")
+            ]
+        )
+        self.transmit()
+
+        logger.info(
+            f"[JOIN] listener  session={self.session_id} "
+            f"(active: {len(self._listeners[self.session_id])})"
+        )
+
+        # Replay stored SynthDefs and init messages to late-joining listener
+        asyncio.get_event_loop().call_soon(self._replay_init)
+
+    # ── Late-join replay ─────────────────────────────────────────────
+
+    def _replay_init(self):
+        state = _session_state.get(self.session_id)
+        if not state:
+            return
+        replay = list(state.synthdefs.values()) + state.init_msgs
+        if replay:
+            logger.info(
+                f"[REPLAY] → listener session={self.session_id} "
+                f"({len(state.synthdefs)} SynthDef(s), {len(state.init_msgs)} init msg(s))"
+            )
+        for raw in replay:
+            try:
+                self._stream_to_self_framed(raw)
+            except Exception as e:
+                logger.error(f"[REPLAY] stream error: {e}")
+
+    # ── Listener routing ─────────────────────────────────────────────
+
+    def _route_to_listeners(self, data: bytes, address: str):
+        """Strip /listen/ prefix and forward to all listeners via framed stream.
+
+        /listen/d_recv    → stored in session state (replayed to late-joiners)
+        /listen/g_new,
+        /listen/g_freeAll → stored in init_msgs (replayed to late-joiners)
+        all others         → forwarded only, not stored
+        """
+        listener_data = strip_listen_prefix(data)
+        state = _session_state[self.session_id]
+
+        if address.startswith('/listen/d_recv'):
+            state.synthdefs[listener_data] = listener_data
+            logger.info(
+                f"[STORE] SynthDef session={self.session_id} "
+                f"({len(listener_data)} bytes, total={len(state.synthdefs)})"
+            )
+        elif address.startswith(('/listen/g_new', '/listen/g_freeAll')):
+            if listener_data not in state.init_msgs:
+                state.init_msgs.append(listener_data)
+
+        for client in list(self._listeners[self.session_id]):
+            try:
+                client._stream_to_self_framed(listener_data)
+            except Exception as e:
+                logger.error(
+                    f"[relay→listener] session={self.session_id}: {e}"
+                )
+
+    # ── Send helpers ─────────────────────────────────────────────────
 
     def _check_limits(self, data: bytes) -> bool:
         """Returns False (and logs) if the message exceeds size or rate limits."""
         if len(data) > OSCHubProtocol.max_msg_size:
             logger.warning(
-                f"[LIMIT] Oversized message ({len(data)} bytes) from '{self.display_name}' — dropped"
+                f"[LIMIT] Oversized message ({len(data)} bytes) "
+                f"from '{self.display_name}' — dropped"
             )
             return False
         now = time.monotonic()
@@ -298,7 +469,8 @@ class OSCHubProtocol(QuicConnectionProtocol):
         self._rate_count += 1
         if self._rate_count > OSCHubProtocol.rate_limit:
             logger.warning(
-                f"[LIMIT] Rate limit exceeded by '{self.display_name}' ({self._rate_count} msg/s) — dropped"
+                f"[LIMIT] Rate limit exceeded by '{self.display_name}' "
+                f"({self._rate_count} msg/s) — dropped"
             )
             return False
         return True
@@ -325,13 +497,15 @@ class OSCHubProtocol(QuicConnectionProtocol):
         return False
 
     def _broadcast_raw(self, data: bytes):
-        """Send raw OSC data (no address rewriting) to all other clients via reliable stream."""
+        """Send raw OSC data (no address rewriting) to all other performers via stream."""
         for client in list(self.sessions.get(self.session_id, {}).values()):
             if client is not self:
                 try:
                     out_id = client._quic.get_next_available_stream_id(is_unidirectional=True)
                     header = encode_varint(0x54) + encode_varint(client.webtransport_stream_id)
-                    client._quic.send_stream_data(stream_id=out_id, data=header + data, end_stream=True)
+                    client._quic.send_stream_data(
+                        stream_id=out_id, data=header + data, end_stream=True
+                    )
                     client.transmit()
                 except Exception as e:
                     logger.error(f"Broadcast-raw error: {e}")
@@ -349,10 +523,29 @@ class OSCHubProtocol(QuicConnectionProtocol):
         try:
             out_id = self._quic.get_next_available_stream_id(is_unidirectional=True)
             header = encode_varint(0x54) + encode_varint(self.webtransport_stream_id)
-            self._quic.send_stream_data(stream_id=out_id, data=header + data, end_stream=True)
+            self._quic.send_stream_data(
+                stream_id=out_id, data=header + data, end_stream=True
+            )
             self.transmit()
         except Exception as e:
             logger.error(f"Send-to-self-stream error: {e}")
+
+    def _stream_to_self_framed(self, data: bytes):
+        """Send data to this client via stream with a 4-byte big-endian length prefix.
+
+        Used exclusively for listener delivery so the listener page can split
+        the byte stream into individual OSC messages.
+        """
+        try:
+            framed = frame_message(data)
+            out_id = self._quic.get_next_available_stream_id(is_unidirectional=True)
+            header = encode_varint(0x54) + encode_varint(self.webtransport_stream_id)
+            self._quic.send_stream_data(
+                stream_id=out_id, data=header + framed, end_stream=True
+            )
+            self.transmit()
+        except Exception as e:
+            logger.error(f"Stream-to-self-framed error: {e}")
 
     def _handle_who(self):
         """Replies to the sender with the list of display names in the session."""
@@ -370,7 +563,7 @@ class OSCHubProtocol(QuicConnectionProtocol):
         logger.debug(f"[/ping] Replied to '{self.display_name}'")
 
     def broadcast_data(self, data, is_datagram=True):
-        """Relays received data to all other clients in the same session.
+        """Relays received data to all other performers in the same session.
 
         The OSC address is rewritten to /remote/<display_name>/<original_address>
         so that recipients can identify the sender and route messages via OSCdef.
@@ -379,7 +572,6 @@ class OSCHubProtocol(QuicConnectionProtocol):
         if not self.session_id:
             return
 
-        # Rewrite OSC address once for all recipients (unless disabled)
         if OSCHubProtocol.no_rewrite:
             rewritten = data
         elif data[:7] == b'#bundle':
@@ -401,15 +593,26 @@ class OSCHubProtocol(QuicConnectionProtocol):
                     else:
                         out_id = client._quic.get_next_available_stream_id(is_unidirectional=True)
                         header = encode_varint(0x54) + encode_varint(client.webtransport_stream_id)
-                        client._quic.send_stream_data(stream_id=out_id, data=header + rewritten, end_stream=True)
+                        client._quic.send_stream_data(
+                            stream_id=out_id, data=header + rewritten, end_stream=True
+                        )
                     client.transmit()
                 except Exception as e:
                     logger.error(f"Relay error in session {self.session_id}: {e}")
 
+    # ── Disconnect ───────────────────────────────────────────────────
+
     def connection_lost(self, exc):
         """Clean up session data and notify peers when a client disconnects."""
         self._stream_buffers.clear()
-        if self.session_id and self.client_id:
+
+        if self.role == "listener" and self.session_id:
+            self._listeners[self.session_id].discard(self)
+            logger.info(
+                f"[LEAVE] listener  session={self.session_id} "
+                f"(remaining: {len(self._listeners[self.session_id])})"
+            )
+        elif self.session_id and self.client_id:
             self.sessions[self.session_id].pop(self.client_id, None)
             remaining = self.sessions.get(self.session_id, {})
             if remaining:
@@ -418,14 +621,23 @@ class OSCHubProtocol(QuicConnectionProtocol):
                     try:
                         out_id = client._quic.get_next_available_stream_id(is_unidirectional=True)
                         header = encode_varint(0x54) + encode_varint(client.webtransport_stream_id)
-                        client._quic.send_stream_data(stream_id=out_id, data=header + leave_msg, end_stream=True)
+                        client._quic.send_stream_data(
+                            stream_id=out_id, data=header + leave_msg, end_stream=True
+                        )
                         client.transmit()
                     except Exception:
                         pass
             else:
                 del self.sessions[self.session_id]
-            logger.info(f"--- [LEAVE] Session: {self.session_id} | ID: {self.client_id} | Name: {self.display_name} ---")
+            logger.info(
+                f"[LEAVE] performer session={self.session_id} "
+                f"id={self.client_id} name={self.display_name}"
+            )
+
         super().connection_lost(exc)
+
+
+# ─────────────────────── Entry point ────────────────────────────────
 
 async def main():
     parser = argparse.ArgumentParser(description="WebTransport OSC Hub Server")
@@ -452,8 +664,11 @@ async def main():
     OSCHubProtocol.max_msg_size = args.max_msg_size
     OSCHubProtocol.rate_limit = args.rate_limit
     OSCHubProtocol.no_rewrite = args.no_rewrite
-    logger.info(f"Limits: max_msg_size={args.max_msg_size} bytes, rate_limit={args.rate_limit} msg/s"
-                + (" [no-rewrite]" if args.no_rewrite else ""))
+    logger.info(
+        f"Limits: max_msg_size={args.max_msg_size} bytes, "
+        f"rate_limit={args.rate_limit} msg/s"
+        + (" [no-rewrite]" if args.no_rewrite else "")
+    )
 
     configuration = QuicConfiguration(
         is_client=False,
