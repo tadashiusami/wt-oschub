@@ -28,7 +28,6 @@
     button { font-size: 1.2em; padding: 10px 24px; margin-right: 10px; cursor: pointer; }
     button:disabled { cursor: default; opacity: .5; }
     #status { margin: 12px 0; }
-    #sessionInfo { color: #888; }
     #log { border: 1px solid #333; height: 320px; overflow-y: scroll;
            padding: 8px; background: #000; font-size: 11px; }
     .err { color: #f66; }
@@ -38,7 +37,6 @@
 </head>
 <body>
   <h2 data-i18n="title">OSC Hub Listener</h2>
-  <div id="sessionInfo"></div>
   <br>
 
   <button id="btnListen" data-i18n="listen">Listen</button>
@@ -79,9 +77,8 @@
       en: {
         title: 'OSC Hub Listener', listen: 'Listen', stop: 'Stop', volume: 'Volume',
         showOsc: 'Show received OSC', statusLabel: 'Status',
-        sessionInfo: (s) => `Session: ${s}`,
         idle: 'Ready', startingSonic: 'Starting SuperSonic…', connecting: 'Connecting…',
-        connected: (s) => `Connected (session ${s}) — waiting for the performance`,
+        connected: 'Connected — waiting for the performance',
         connectFailed: 'Connection failed', disconnected: 'Disconnected', stopped: 'Stopped',
         noWT: 'This browser does not support WebTransport (requires Chrome, Edge, Firefox, or Safari 26.4+)',
         noSession: 'This page has no Session ID configured. Please contact the organizer.',
@@ -101,9 +98,8 @@
       ja: {
         title: 'OSC Hub リスナー', listen: '聴く', stop: '停止', volume: '音量',
         showOsc: '受信OSCを表示', statusLabel: '状態',
-        sessionInfo: (s) => `セッション: ${s}`,
         idle: '待機中', startingSonic: 'SuperSonic を起動中…', connecting: '接続中…',
-        connected: (s) => `接続済み（セッション ${s}）— 演奏を待っています`,
+        connected: '接続済み — 演奏を待っています',
         connectFailed: '接続失敗', disconnected: '切断', stopped: '停止',
         noWT: 'このブラウザは WebTransport に対応していません（Chrome、Edge、Firefox、Safari 26.4 以降が必要）',
         noSession: 'このページにはセッションIDが設定されていません。主催者にお問い合わせください。',
@@ -123,9 +119,8 @@
       zh: {
         title: 'OSC Hub 听众', listen: '收听', stop: '停止', volume: '音量',
         showOsc: '显示收到的 OSC', statusLabel: '状态',
-        sessionInfo: (s) => `会话: ${s}`,
         idle: '就绪', startingSonic: '正在启动 SuperSonic…', connecting: '正在连接…',
-        connected: (s) => `已连接（会话 ${s}）— 等待演出开始`,
+        connected: '已连接 — 等待演出开始',
         connectFailed: '连接失败', disconnected: '已断开', stopped: '已停止',
         noWT: '此浏览器不支持 WebTransport（需要 Chrome、Edge、Firefox 或 Safari 26.4 及以上）',
         noSession: '此页面未设置会话 ID，请联系主办方。',
@@ -145,9 +140,8 @@
       ko: {
         title: 'OSC Hub 리스너', listen: '듣기', stop: '정지', volume: '음량',
         showOsc: '수신 OSC 표시', statusLabel: '상태',
-        sessionInfo: (s) => `세션: ${s}`,
         idle: '대기 중', startingSonic: 'SuperSonic 시작 중…', connecting: '연결 중…',
-        connected: (s) => `연결됨 (세션 ${s}) — 공연을 기다리는 중`,
+        connected: '연결됨 — 공연을 기다리는 중',
         connectFailed: '연결 실패', disconnected: '연결 끊김', stopped: '정지됨',
         noWT: '이 브라우저는 WebTransport를 지원하지 않습니다 (Chrome, Edge, Firefox 또는 Safari 26.4 이상 필요)',
         noSession: '이 페이지에 세션 ID가 설정되어 있지 않습니다. 주최자에게 문의하세요.',
@@ -167,9 +161,8 @@
       id: {
         title: 'OSC Hub Pendengar', listen: 'Dengarkan', stop: 'Berhenti', volume: 'Volume',
         showOsc: 'Tampilkan OSC yang diterima', statusLabel: 'Status',
-        sessionInfo: (s) => `Sesi: ${s}`,
         idle: 'Siap', startingSonic: 'Memulai SuperSonic…', connecting: 'Menghubungkan…',
-        connected: (s) => `Terhubung (sesi ${s}) — menunggu pertunjukan`,
+        connected: 'Terhubung — menunggu pertunjukan',
         connectFailed: 'Gagal terhubung', disconnected: 'Terputus', stopped: 'Berhenti',
         noWT: 'Browser ini tidak mendukung WebTransport (perlu Chrome, Edge, Firefox, atau Safari 26.4+)',
         noSession: 'Halaman ini belum diatur ID Sesinya. Silakan hubungi penyelenggara.',
@@ -189,9 +182,8 @@
       th: {
         title: 'OSC Hub ผู้ฟัง', listen: 'ฟัง', stop: 'หยุด', volume: 'ระดับเสียง',
         showOsc: 'แสดง OSC ที่ได้รับ', statusLabel: 'สถานะ',
-        sessionInfo: (s) => `เซสชัน: ${s}`,
         idle: 'พร้อม', startingSonic: 'กำลังเริ่ม SuperSonic…', connecting: 'กำลังเชื่อมต่อ…',
-        connected: (s) => `เชื่อมต่อแล้ว (เซสชัน ${s}) — กำลังรอการแสดง`,
+        connected: 'เชื่อมต่อแล้ว — กำลังรอการแสดง',
         connectFailed: 'เชื่อมต่อไม่สำเร็จ', disconnected: 'ตัดการเชื่อมต่อแล้ว', stopped: 'หยุดแล้ว',
         noWT: 'เบราว์เซอร์นี้ไม่รองรับ WebTransport (ต้องใช้ Chrome, Edge, Firefox หรือ Safari 26.4 ขึ้นไป)',
         noSession: 'หน้านี้ยังไม่ได้ตั้งค่า Session ID กรุณาติดต่อผู้จัด',
@@ -211,9 +203,8 @@
       tl: {
         title: 'OSC Hub Tagapakinig', listen: 'Makinig', stop: 'Ihinto', volume: 'Lakas ng tunog',
         showOsc: 'Ipakita ang natanggap na OSC', statusLabel: 'Katayuan',
-        sessionInfo: (s) => `Session: ${s}`,
         idle: 'Handa', startingSonic: 'Sinisimulan ang SuperSonic…', connecting: 'Kumokonekta…',
-        connected: (s) => `Nakakonekta (session ${s}) — naghihintay sa pagtatanghal`,
+        connected: 'Nakakonekta — naghihintay sa pagtatanghal',
         connectFailed: 'Nabigo ang koneksyon', disconnected: 'Nadiskonekta', stopped: 'Nakahinto',
         noWT: 'Hindi sinusuportahan ng browser na ito ang WebTransport (kailangan ang Chrome, Edge, Firefox, o Safari 26.4+)',
         noSession: 'Walang nakatakdang Session ID ang pahinang ito. Makipag-ugnayan sa organizer.',
@@ -233,9 +224,8 @@
       vi: {
         title: 'OSC Hub Người nghe', listen: 'Nghe', stop: 'Dừng', volume: 'Âm lượng',
         showOsc: 'Hiển thị OSC nhận được', statusLabel: 'Trạng thái',
-        sessionInfo: (s) => `Phiên: ${s}`,
         idle: 'Sẵn sàng', startingSonic: 'Đang khởi động SuperSonic…', connecting: 'Đang kết nối…',
-        connected: (s) => `Đã kết nối (phiên ${s}) — đang chờ buổi biểu diễn`,
+        connected: 'Đã kết nối — đang chờ buổi biểu diễn',
         connectFailed: 'Kết nối thất bại', disconnected: 'Đã ngắt kết nối', stopped: 'Đã dừng',
         noWT: 'Trình duyệt này không hỗ trợ WebTransport (cần Chrome, Edge, Firefox hoặc Safari 26.4 trở lên)',
         noSession: 'Trang này chưa được cấu hình Session ID. Vui lòng liên hệ ban tổ chức.',
@@ -300,7 +290,6 @@
 
     setStatus(T.idle);
     const SESSION = CONFIG.sessionId.trim();
-    if (SESSION) $('sessionInfo').textContent = T.sessionInfo(SESSION);
 
     if (typeof WebTransport === 'undefined') {
       log(T.noWT, 'err');
@@ -355,7 +344,7 @@
         const url  = `https://${host}:${port}/join?id=${encodeURIComponent(session)}&role=listener`;
 
         setStatus(T.connecting);
-        log(`WebTransport → ${url}`);
+        log(`WebTransport → https://${host}:${port}`);  // セッションIDはリスナーに見せない
 
         dispatchChain = Promise.resolve();
         received = 0;
@@ -363,7 +352,7 @@
         transport = t;
         await t.ready;
 
-        setStatus(T.connected(session));
+        setStatus(T.connected);
         log(T.connectedLog, 'ok');
         $('btnStop').disabled = false;
 
