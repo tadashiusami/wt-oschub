@@ -1,6 +1,6 @@
 # WebTransport OSC Hub
 
-Hệ thống relay OSC hai chiều, độ trễ thấp dành cho SuperCollider sử dụng WebTransport (HTTP/3).
+Hệ thống relay OSC độ trễ thấp dành cho người biểu diễn (performer) SuperCollider và người nghe trên trình duyệt, sử dụng WebTransport (HTTP/3).
 
 ## Tính năng
 
@@ -10,15 +10,26 @@ Hệ thống relay OSC hai chiều, độ trễ thấp dành cho SuperCollider s
 - **Cô lập Session**: Hỗ trợ nhiều session độc lập sử dụng Session ID.
 - **Thông báo Tham gia/Rời khỏi**: Hub phát `/hub/join <name>` và `/hub/leave <name>` khi người tham gia vào hoặc rời khỏi session.
 - **Chế độ Không-Viết-Lại**: Flag `--no-rewrite` truyền các frame OSC nguyên vẹn mà không viết lại địa chỉ.
+- **Hỗ trợ người nghe SuperSonic**: Performer có thể gửi lệnh scsynth đến người nghe trên trình duyệt đang chạy SuperSonic (scsynth trong trình duyệt). Hub định tuyến các lệnh này qua đường dành riêng cho người nghe, lưu SynthDef và phát lại cho người nghe tham gia muộn.
 
 ## Kiến trúc Hệ thống
 
 | Thành phần | Mô tả |
 |-----------|-------|
-| **Hub Server** (`wt_oschub.py`) | Server Python (aioquic) relay OSC giữa các client |
+| **Hub Server** (`wt_oschub.py`) | Server Python (aioquic) relay OSC giữa các client. Quản lý vai trò performer/người nghe, lưu SynthDef để phát lại. |
 | **Python Bridge** (`local.py`) | Python CLI bridge — kết nối SC trực tiếp với Hub (không cần trình duyệt) |
-| **Web Client** (`index.html`) | Transport dựa trên trình duyệt kết nối với Hub |
+| **Web Client cho Performer** (`index.html`) | Transport dựa trên trình duyệt kết nối với Hub với vai trò performer |
 | **Local Bridge** (`bridge.js`) | Node.js bridge kết nối SuperCollider (UDP) và Web Client (WebSocket) |
+| **Trang Người nghe** (`listener.html`) | Kết nối với Hub với vai trò người nghe, chạy SuperSonic và phát các lệnh scsynth nhận được. Không cần bridge.js. |
+
+## Vai trò: Performer và Người nghe
+
+Hub phân biệt hai vai trò qua query parameter `role=`:
+
+| Vai trò | URL parameter | Gửi được | Nhận được | Cần bridge.js |
+|---------|---------------|----------|-----------|---------------|
+| Performer | `role=performer` (mặc định) | Có | Có (từ các performer khác) | Có |
+| Người nghe | `role=listener` | Không (bị bỏ) | Có (từ performer, qua stream) | Không |
 
 ## Demo
 
@@ -34,10 +45,18 @@ Một Hub demo công cộng có sẵn tại `connect.oschub.asia` (cổng `8443`
 - Server công cộng với IP cố định hoặc Domain
 - Chứng chỉ TLS hợp lệ (ví dụ: Let's Encrypt)
 
-### Dành cho Người tham gia
+### Dành cho Performer
 - SuperCollider (bất kỳ môi trường nào sử dụng scsynth làm audio engine)
 - **Tùy chọn A — Python CLI Bridge** (`local.py`): Python 3.10+ và `pip install aioquic`
-- **Tùy chọn B — Trình duyệt + Node.js Bridge**: Node.js (để chạy `bridge.js`) và trình duyệt hỗ trợ WebTransport: Chrome 97+, Edge 98+, Firefox 115+, Opera 83+ (Safari hiện chưa được hỗ trợ)
+- **Tùy chọn B — Trình duyệt + Node.js Bridge**: Node.js (để chạy `bridge.js`) và trình duyệt hỗ trợ WebTransport: Chrome 97+, Edge 98+, Firefox 115+, Opera 83+
+
+### Dành cho Người nghe
+- Trình duyệt hỗ trợ WebTransport
+  - Chrome 97+, Edge 98+, Firefox 115+, Opera 83+
+  - **Safari**: WebTransport dùng được không cần flag trên iOS/macOS 26.4 (tháng 3/2026) trở lên
+- SuperSonic (được tải trong `listener.html` — không cần cài đặt)
+
+> **Lưu ý về iOS:** Âm thanh dừng khi màn hình khóa hoặc ứng dụng chuyển xuống nền. Hãy giữ màn hình luôn bật trong suốt buổi biểu diễn.
 
 ## Cấu trúc Repository
 
@@ -46,9 +65,10 @@ Một Hub demo công cộng có sẵn tại `connect.oschub.asia` (cổng `8443`
 ├── server/
 │   └── wt_oschub.py       # Hub relay server
 ├── bridge-local/
-│   └── bridge.js          # Local UDP-WebSocket bridge (Tùy chọn B)
+│   └── bridge.js          # Local UDP-WebSocket bridge (Tùy chọn B, chỉ cho performer)
 ├── client-web/
-│   └── index.html         # Giao diện web client (Tùy chọn B)
+│   ├── index.html         # Web client cho performer (Tùy chọn B)
+│   └── listener.html      # Trang người nghe (SuperSonic, không cần bridge.js)
 ├── local.py               # Python CLI bridge (Tùy chọn A — không cần trình duyệt)
 ├── .gitignore
 ├── LICENSE                # GNU GPL v3
@@ -123,9 +143,11 @@ systemctl enable --now wt-oschub.timer
 
 ### B. Dành cho Session Manager
 
-Chia sẻ URL Web Client và Session ID duy nhất với tất cả người tham gia. Session ID không được vượt quá 64 ký tự.
+Chia sẻ URL Web Client (`index.html`) và Session ID duy nhất với các performer.  
+Với người nghe, hãy ghi host/port của Hub và cùng Session ID vào khối `CONFIG` ở đầu script của `listener.html` trước khi phục vụ trang, rồi chỉ chia sẻ URL của trang — người nghe không cần nhập gì. (Để dùng một file cho nhiều session, `?id=`, `?host=` và `?port=` trên URL sẽ ghi đè `CONFIG`.)  
+Session ID không được vượt quá 64 ký tự.
 
-### C. Dành cho Người tham gia
+### C. Dành cho Performer
 
 #### 1. Cài đặt SuperCollider
 
@@ -291,11 +313,11 @@ Khi kết nối, console hiển thị tên và ID được cấp. OSC routing (d
 
 Mở URL Web Client trong trình duyệt hỗ trợ WebTransport. Nhập Session ID (không được vượt quá 64 ký tự), tùy chọn tên hiển thị (không được chứa `/` hoặc vượt quá 64 ký tự), Hub Port (mặc định: `8443`, phải khớp với `--port`), và Bridge Port (mặc định: `8080`, phải khớp với `--ws-port`). Sau đó nhấp **Connect All**. Client ID và tên hiển thị sẽ được hiển thị khi kết nối. Nếu kết nối bị ngắt, client tự động kết nối lại với exponential backoff (1s → 30s).
 
-#### 4. Gửi Tin nhắn OSC
+#### 4. Gửi Tin nhắn OSC đến Các Performer Khác
 
-Khi tất cả người tham gia đã kết nối, tin nhắn OSC gửi đến `~bridge` sẽ được relay đến tất cả scsynth instance của người tham gia. Dưới đây là ví dụ cơ bản dùng sclang:
+Tin nhắn OSC gửi đến `~bridge` **không có** tiền tố `/listen/` sẽ được relay đến scsynth của tất cả performer khác.
 
-> **Lưu ý:** Node ID được chia sẻ giữa tất cả người tham gia trong một session. Dùng cùng ID (ví dụ: `11000`) từ nhiều người tham gia sẽ gây xung đột — `/n_set` hoặc `/n_free` của một người có thể ảnh hưởng đến node của người khác. Hãy xem xét việc phân vùng phạm vi ID theo từng người tham gia (ví dụ: dựa từ client ID), dùng Group (`/g_new`) để cô lập node của mỗi người, hoặc chỉ định một người gửi duy nhất kiểm soát tất cả node ID.
+> **Cấp phát Node ID:** Khi kết nối, Hub cấp cho mỗi performer một phạm vi node ID theo thứ tự kết nối (thứ 1: 10000–19999, thứ 2: 20000–29999, …). Phạm vi này được gửi trong tin nhắn `/welcome` dưới dạng đối số thứ 3 và thứ 4. Hãy dùng trong phạm vi được cấp để tránh xung đột.
 
 ```supercollider
 // Mục tiêu: local Node.js bridge
@@ -396,9 +418,55 @@ OSCdef(\pingReply, { |msg|
 // ~pingRoutine.stop;
 ```
 
+#### 6. Gửi OSC đến Người nghe SuperSonic
+
+Thêm tiền tố `/listen/` vào bất kỳ địa chỉ OSC nào để định tuyến đến người nghe trên trình duyệt đang chạy SuperSonic. Hub bỏ tiền tố trước khi chuyển tiếp, nên người nghe nhận được lệnh scsynth nguyên bản.
+
+```supercollider
+~bridge = NetAddr("127.0.0.1", 57121);
+
+// Gửi SynthDef đến người nghe (Hub lưu lại và phát lại cho người nghe tham gia muộn)
+~def = SynthDef(\sine, {|freq=440, amp=0.2|
+    Out.ar(0, SinOsc.ar(freq, 0, amp).dup)
+});
+~bridge.sendMsg('/listen/d_recv', ~def.asBytes);
+
+// Phát nốt (dùng phạm vi node ID được cấp, ví dụ 10001–19999 cho performer thứ 1)
+~bridge.sendMsg('/listen/s_new', \sine, 10001, 0, 1, \freq, 432);
+
+// Thay đổi tham số
+~bridge.sendMsg('/listen/n_set', 10001, \freq, 648);
+
+// Giải phóng node
+~bridge.sendMsg('/listen/n_free', 10001);
+```
+
+**Hub xử lý tin nhắn `/listen/` như thế nào:**
+
+| Tiền tố địa chỉ | Hành động của Hub |
+|------|------|
+| `/listen/d_recv` | Bỏ tiền tố, chuyển tiếp đến người nghe qua stream có khung, **lưu** để phát lại cho người nghe tham gia muộn |
+| `/listen/g_new`, `/listen/g_freeAll` | Bỏ tiền tố, chuyển tiếp, **lưu** vào tập khởi tạo để phát lại cho người nghe tham gia muộn |
+| `/listen/s_new`, `/listen/n_set`, v.v. | Bỏ tiền tố, chỉ chuyển tiếp đến người nghe. Không lưu. |
+
+> **Lưu ý về timetag:** Trình duyệt của người nghe và máy của performer có đồng hồ độc lập. Với các bundle phụ thuộc timetag, hãy (a) gửi không kèm timetag và chấp nhận sai lệch thời gian nhỏ, hoặc (b) thêm thời gian dẫn 0,2–0,5 giây và đảm bảo các máy đã đồng bộ NTP.
+
+### D. Dành cho Người nghe
+
+1. Mở `listener.html` trong trình duyệt hỗ trợ WebTransport.
+2. Địa chỉ Hub và Session ID đã được ban tổ chức thiết lập sẵn, nên không cần nhập gì.
+3. Nhấp **Nghe** (Listen). Thao tác này gọi `sonic.init()` — âm thanh trên trình duyệt cần thao tác của người dùng.
+4. Trang kết nối với vai trò `role=listener`, nhận OSC qua WebTransport stream và chuyển từng tin nhắn cho `sonic.sendOSC()`.
+
+Ngôn ngữ hiển thị của trang theo locale của trình duyệt (en, ja, zh, ko, id, th, tl, vi); các locale khác sẽ hiển thị bằng tiếng Anh.
+
+> **Đóng khung stream:** Mọi tin nhắn gửi đến người nghe đều có tiền tố độ dài 4 byte big-endian. `listener.html` tự động phân tích. Nếu tự xây dựng trang người nghe, hãy bỏ 4 byte đầu để lấy chuỗi byte OSC thô truyền cho SuperSonic.
+
 ## Ghi chú Kỹ thuật
 
 ### Định tuyến Traffic
+
+**Đường Performer → Performer** (không có tiền tố `/listen/`):
 
 Tin nhắn được định tuyến đến **WebTransport Stream** nếu:
 - Tin nhắn là **OSC Bundle** (luôn gửi qua Stream để đảm bảo timetag đáng tin cậy)
@@ -406,6 +474,10 @@ Tin nhắn được định tuyến đến **WebTransport Stream** nếu:
 - Kích thước dữ liệu vượt quá 1000 byte
 
 Ngược lại, **Datagram** được dùng để giảm thiểu độ trễ.
+
+**Đường Performer → Người nghe** (tiền tố `/listen/`):
+
+Mọi tin nhắn dùng **WebTransport Stream** với tiền tố độ dài 4 byte big-endian. Không dùng datagram cho người nghe vì SynthDef có thể lớn vài kilobyte, và trộn stream với datagram có thể khiến `/d_recv` và `/s_new` đến sai thứ tự, gây ra "SynthDef not found" trong SuperSonic.
 
 ### Đồng bộ Lệnh Async
 

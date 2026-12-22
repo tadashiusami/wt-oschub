@@ -1,6 +1,6 @@
 # WebTransport OSC Hub
 
-Sistem relay OSC dua arah, latensi rendah untuk SuperCollider menggunakan WebTransport (HTTP/3).
+Sistem relay OSC latensi rendah untuk performer SuperCollider dan pendengar berbasis browser menggunakan WebTransport (HTTP/3).
 
 ## Fitur
 
@@ -10,15 +10,26 @@ Sistem relay OSC dua arah, latensi rendah untuk SuperCollider menggunakan WebTra
 - **Isolasi Session**: Mendukung beberapa session independen menggunakan Session ID.
 - **Notifikasi Bergabung/Keluar**: Hub menyiarkan `/hub/join <name>` dan `/hub/leave <name>` ketika peserta masuk atau keluar dari session.
 - **Mode Tanpa-Penulisan-Ulang**: Flag `--no-rewrite` meneruskan frame OSC apa adanya tanpa penulisan ulang alamat.
+- **Dukungan Pendengar SuperSonic**: Performer dapat mengirim perintah scsynth ke pendengar berbasis browser yang menjalankan SuperSonic (scsynth di dalam browser). Hub merutekannya melalui jalur khusus pendengar, menyimpan SynthDef, dan memutarnya ulang untuk pendengar yang bergabung belakangan.
 
 ## Arsitektur Sistem
 
 | Komponen | Deskripsi |
 |---------|-----------|
-| **Hub Server** (`wt_oschub.py`) | Server Python (aioquic) yang merelay OSC antar klien |
+| **Hub Server** (`wt_oschub.py`) | Server Python (aioquic) yang merelay OSC antar klien. Mengelola peran performer/pendengar, menyimpan SynthDef untuk diputar ulang. |
 | **Python Bridge** (`local.py`) | Python CLI bridge — menghubungkan SC langsung ke Hub (tanpa browser) |
-| **Web Client** (`index.html`) | Transport berbasis browser yang terhubung ke Hub |
+| **Web Client Performer** (`index.html`) | Transport berbasis browser yang terhubung ke Hub sebagai performer |
 | **Local Bridge** (`bridge.js`) | Node.js bridge yang menghubungkan SuperCollider (UDP) dan Web Client (WebSocket) |
+| **Halaman Pendengar** (`listener.html`) | Terhubung ke Hub sebagai pendengar, menjalankan SuperSonic, memainkan perintah scsynth yang diterima. Tidak memerlukan bridge.js. |
+
+## Peran: Performer dan Pendengar
+
+Hub membedakan dua peran melalui parameter query `role=`:
+
+| Peran | Parameter URL | Dapat mengirim | Dapat menerima | Memerlukan bridge.js |
+|-------|---------------|----------------|----------------|----------------------|
+| Performer | `role=performer` (default) | Ya | Ya (dari performer lain) | Ya |
+| Pendengar | `role=listener` | Tidak (dibuang) | Ya (dari performer, melalui stream) | Tidak |
 
 ## Demo
 
@@ -34,10 +45,18 @@ Hub demo publik tersedia di `connect.oschub.asia` (port `8443`). Perlu diperhati
 - Server publik dengan IP/Domain tetap
 - Sertifikat TLS yang valid (mis. Let's Encrypt)
 
-### Untuk Peserta
+### Untuk Performer
 - SuperCollider (lingkungan apa pun yang menggunakan scsynth sebagai audio engine)
 - **Opsi A — Python CLI Bridge** (`local.py`): Python 3.10+ dan `pip install aioquic`
-- **Opsi B — Browser + Node.js Bridge**: Node.js (untuk `bridge.js`) dan browser dengan dukungan WebTransport: Chrome 97+, Edge 98+, Firefox 115+, Opera 83+ (Safari belum didukung saat ini)
+- **Opsi B — Browser + Node.js Bridge**: Node.js (untuk `bridge.js`) dan browser dengan dukungan WebTransport: Chrome 97+, Edge 98+, Firefox 115+, Opera 83+
+
+### Untuk Pendengar
+- Browser dengan dukungan WebTransport
+  - Chrome 97+, Edge 98+, Firefox 115+, Opera 83+
+  - **Safari**: WebTransport tersedia tanpa flag di iOS/macOS 26.4 (Maret 2026) atau lebih baru
+- SuperSonic (dimuat di `listener.html` — tanpa instalasi)
+
+> **Catatan untuk iOS:** Audio berhenti saat layar terkunci atau aplikasi berpindah ke latar belakang. Biarkan layar tetap menyala selama pertunjukan.
 
 ## Struktur Repository
 
@@ -46,9 +65,10 @@ Hub demo publik tersedia di `connect.oschub.asia` (port `8443`). Perlu diperhati
 ├── server/
 │   └── wt_oschub.py       # Hub relay server
 ├── bridge-local/
-│   └── bridge.js          # Local UDP-WebSocket bridge (Opsi B)
+│   └── bridge.js          # Local UDP-WebSocket bridge (Opsi B, khusus performer)
 ├── client-web/
-│   └── index.html         # Antarmuka web client (Opsi B)
+│   ├── index.html         # Web client performer (Opsi B)
+│   └── listener.html      # Halaman pendengar (SuperSonic, tanpa bridge.js)
 ├── local.py               # Python CLI bridge (Opsi A — tanpa browser)
 ├── .gitignore
 ├── LICENSE                # GNU GPL v3
@@ -123,9 +143,11 @@ systemctl enable --now wt-oschub.timer
 
 ### B. Untuk Session Manager
 
-Bagikan URL Web Client dan Session ID unik kepada semua peserta. ID Session tidak boleh melebihi 64 karakter.
+Bagikan URL Web Client (`index.html`) dan Session ID unik kepada performer.  
+Untuk pendengar, tuliskan host/port Hub dan Session ID yang sama di blok `CONFIG` di awal skrip `listener.html` sebelum menyajikannya, lalu bagikan hanya URL halamannya — pendengar tidak perlu mengetik apa pun. (Untuk memakai satu file bagi beberapa session, `?id=`, `?host=`, dan `?port=` di URL akan menimpa `CONFIG`.)  
+ID Session tidak boleh melebihi 64 karakter.
 
-### C. Untuk Peserta
+### C. Untuk Performer
 
 #### 1. Setup SuperCollider
 
@@ -291,11 +313,11 @@ Setelah terhubung, konsol menampilkan nama dan ID yang ditetapkan. Routing OSC (
 
 Buka URL Web Client di browser yang mendukung WebTransport. Masukkan Session ID (tidak boleh melebihi 64 karakter), opsional nama tampilan (tidak boleh mengandung `/` atau melebihi 64 karakter), Hub Port (default: `8443`, harus sesuai dengan `--port`), dan Bridge Port (default: `8080`, harus sesuai dengan `--ws-port`). Kemudian klik **Connect All**. Client ID dan nama tampilan akan ditampilkan setelah terhubung. Jika koneksi terputus, klien secara otomatis terhubung kembali dengan exponential backoff (1d → 30d).
 
-#### 4. Mengirim Pesan OSC
+#### 4. Mengirim Pesan OSC ke Performer Lain
 
-Setelah semua peserta terhubung, pesan OSC yang dikirim ke `~bridge` akan direlay ke semua instans scsynth peserta. Berikut adalah contoh dasar menggunakan sclang:
+Pesan OSC yang dikirim ke `~bridge` **tanpa** awalan `/listen/` akan direlay ke instans scsynth semua performer lain.
 
-> **Catatan:** Node ID dibagikan di semua peserta dalam satu session. Menggunakan ID yang sama (mis. `11000`) dari beberapa peserta akan menyebabkan konflik — `/n_set` atau `/n_free` satu peserta akan mempengaruhi node peserta lain. Pertimbangkan untuk mempartisi rentang ID per peserta (mis. diturunkan dari client ID), menggunakan Group (`/g_new`) untuk mengisolasi node setiap peserta, atau menunjuk satu pengirim yang mengelola semua node ID.
+> **Penetapan Node ID:** Saat terhubung, Hub memberi setiap performer rentang node ID berdasarkan urutan koneksi (ke-1: 10000–19999, ke-2: 20000–29999, …). Rentang ini dikirim dalam pesan `/welcome` sebagai argumen ke-3 dan ke-4. Tetaplah di dalam rentang yang ditetapkan untuk menghindari konflik.
 
 ```supercollider
 // Target: local Node.js bridge
@@ -396,9 +418,55 @@ OSCdef(\pingReply, { |msg|
 // ~pingRoutine.stop;
 ```
 
+#### 6. Mengirim OSC ke Pendengar SuperSonic
+
+Tambahkan awalan `/listen/` pada alamat OSC apa pun untuk merutekannya ke pendengar browser yang menjalankan SuperSonic. Hub menghapus awalan sebelum meneruskan, sehingga pendengar menerima perintah scsynth mentah.
+
+```supercollider
+~bridge = NetAddr("127.0.0.1", 57121);
+
+// Kirim SynthDef ke pendengar (disimpan oleh Hub dan diputar ulang untuk pendengar yang bergabung belakangan)
+~def = SynthDef(\sine, {|freq=440, amp=0.2|
+    Out.ar(0, SinOsc.ar(freq, 0, amp).dup)
+});
+~bridge.sendMsg('/listen/d_recv', ~def.asBytes);
+
+// Bunyikan nada (gunakan rentang node ID Anda, mis. 10001–19999 untuk performer ke-1)
+~bridge.sendMsg('/listen/s_new', \sine, 10001, 0, 1, \freq, 432);
+
+// Ubah parameter
+~bridge.sendMsg('/listen/n_set', 10001, \freq, 648);
+
+// Bebaskan node
+~bridge.sendMsg('/listen/n_free', 10001);
+```
+
+**Apa yang dilakukan Hub dengan pesan `/listen/`:**
+
+| Awalan alamat | Tindakan Hub |
+|------|------|
+| `/listen/d_recv` | Menghapus awalan, meneruskan ke pendengar melalui stream berbingkai, **menyimpan** untuk diputar ulang bagi pendengar yang bergabung belakangan |
+| `/listen/g_new`, `/listen/g_freeAll` | Menghapus awalan, meneruskan, **menyimpan** dalam set inisialisasi untuk diputar ulang bagi pendengar yang bergabung belakangan |
+| `/listen/s_new`, `/listen/n_set`, dll. | Menghapus awalan, hanya meneruskan ke pendengar. Tidak disimpan. |
+
+> **Catatan timetag:** Browser pendengar dan mesin performer memiliki jam yang independen. Untuk bundle yang sensitif terhadap timetag, (a) kirim tanpa timetag dan terima sedikit pergeseran waktu, atau (b) tambahkan waktu tunggu 0,2–0,5 detik dan pastikan mesin tersinkron dengan NTP.
+
+### D. Untuk Pendengar
+
+1. Buka `listener.html` di browser yang mendukung WebTransport.
+2. Alamat Hub dan Session ID sudah diatur oleh penyelenggara, jadi tidak ada yang perlu diisi.
+3. Klik **Dengarkan** (Listen). Ini memicu `sonic.init()` — audio browser memerlukan tindakan pengguna.
+4. Halaman terhubung sebagai `role=listener`, menerima OSC melalui stream WebTransport, dan meneruskan setiap pesan ke `sonic.sendOSC()`.
+
+Teks halaman mengikuti locale browser (en, ja, zh, ko, id, th, tl, vi); locale lainnya akan ditampilkan dalam bahasa Inggris.
+
+> **Pembingkaian stream:** Semua pesan ke pendengar memakai awalan panjang 4 byte big-endian. `listener.html` mengurainya secara otomatis. Jika membuat halaman pendengar sendiri, buang 4 byte pertama untuk mendapatkan byte OSC mentah yang diteruskan ke SuperSonic.
+
 ## Catatan Teknis
 
 ### Routing Traffic
+
+**Jalur Performer → Performer** (tanpa awalan `/listen/`):
 
 Pesan dirutekan ke **WebTransport Stream** jika:
 - Pesan adalah **OSC Bundle** (selalu dikirim melalui Stream untuk pengiriman timetag yang andal)
@@ -406,6 +474,10 @@ Pesan dirutekan ke **WebTransport Stream** jika:
 - Ukuran data melebihi 1000 byte
 
 Selain itu, **Datagram** digunakan untuk latensi minimum.
+
+**Jalur Performer → Pendengar** (awalan `/listen/`):
+
+Semua pesan memakai **WebTransport Stream** dengan awalan panjang 4 byte big-endian. Datagram tidak dipakai untuk pendengar karena data SynthDef bisa berukuran beberapa kilobyte, dan mencampur stream dengan datagram berisiko membuat `/d_recv` dan `/s_new` tiba tidak berurutan sehingga muncul "SynthDef not found" di SuperSonic.
 
 ### Menyinkronkan Perintah Async
 

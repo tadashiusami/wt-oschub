@@ -451,7 +451,7 @@ Prefix any OSC address with `/listen/` to route it to browser listeners running 
 
 > **Timetag note:** Listener browsers and performer machines have independent clocks. For timetag-sensitive bundles, either (a) send without timetags and accept small timing drift, or (b) add 0.2–0.5 s of lead time and ensure machines are NTP-synced.
 
-#### D. For Listeners
+### D. For Listeners
 
 1. Open `listener.html` in a WebTransport-capable browser.
 2. The Hub address and Session ID are preset by the organizer, so there is nothing to enter.
@@ -461,6 +461,7 @@ Prefix any OSC address with `/listen/` to route it to browser listeners running 
 The page text follows the browser's locale (en, ja, zh, ko, id, th, tl, vi); any other locale falls back to English.
 
 > **Stream framing:** All messages sent to listeners use a 4-byte big-endian length prefix. `listener.html` parses this automatically. If building your own listener page, strip the first 4 bytes to get the raw OSC byte string to pass to SuperSonic.
+
 ## Technical Notes
 
 ### Traffic Routing

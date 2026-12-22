@@ -1,6 +1,6 @@
 # WebTransport OSC Hub
 
-基于 WebTransport（HTTP/3）的 SuperCollider 低延迟双向 OSC 中继系统。
+基于 WebTransport（HTTP/3），面向 SuperCollider 表演者与浏览器听众的低延迟 OSC 中继系统。
 
 ## 特性
 
@@ -10,15 +10,26 @@
 - **会话隔离**: 通过会话 ID 可同时运行多个独立会话。
 - **加入/退出通知**: 当参与者进入或退出会话时，Hub 广播 `/hub/join <name>` 和 `/hub/leave <name>`。
 - **无改写模式**: `--no-rewrite` 标志使 OSC 帧不经地址改写直接传递。
+- **SuperSonic 听众支持**：表演者可以向运行 SuperSonic（在浏览器中运行的 scsynth）的浏览器听众发送 scsynth 命令。Hub 通过听众专用路径路由这些消息，保存 SynthDef，并向后加入的听众重发。
 
 ## 系统架构
 
 | 组件 | 说明 |
 |------|------|
-| **Hub 服务器**（`wt_oschub.py`） | 在客户端之间中继 OSC 的 Python 服务器（aioquic） |
+| **Hub 服务器**（`wt_oschub.py`） | 在客户端之间中继 OSC 的 Python 服务器（aioquic）。管理表演者/听众角色，并保存 SynthDef 以供重发。 |
 | **Python 桥接**（`local.py`） | 无需浏览器即可将 SC 直接连接到 Hub 的 Python CLI 桥接 |
-| **Web 客户端**（`index.html`） | 连接到 Hub 的基于浏览器的客户端 |
+| **表演者 Web 客户端**（`index.html`） | 以表演者身份连接到 Hub 的基于浏览器的客户端 |
 | **本地桥接**（`bridge.js`） | 连接 SuperCollider（UDP）与 Web 客户端（WebSocket）的 Node.js 桥接 |
+| **听众页面**（`listener.html`） | 以听众身份连接到 Hub，运行 SuperSonic 并播放收到的 scsynth 命令。无需 bridge.js。 |
+
+## 角色：表演者与听众
+
+Hub 通过 `role=` 查询参数区分两种角色：
+
+| 角色 | URL 参数 | 发送 | 接收 | 需要 bridge.js |
+|------|---------|------|------|----------------|
+| 表演者 | `role=performer`（默认） | 可以 | 可以（来自其他表演者） | 需要 |
+| 听众 | `role=listener` | 不可（丢弃） | 可以（来自表演者，经由流） | 不需要 |
 
 ## 演示
 
@@ -34,10 +45,18 @@
 - 拥有固定 IP 或域名的公开服务器
 - 有效的 TLS 证书（例如：Let's Encrypt）
 
-### 参与者
+### 表演者
 - SuperCollider（使用 scsynth 作为音频引擎的环境）
 - **选项 A — Python CLI 桥接**（`local.py`）：Python 3.10+ 及 `pip install aioquic`
-- **选项 B — 浏览器 + Node.js 桥接**：Node.js（用于运行 `bridge.js`）及支持 WebTransport 的浏览器：Chrome 97+、Edge 98+、Firefox 115+、Opera 83+（Safari 暂不支持）
+- **选项 B — 浏览器 + Node.js 桥接**：Node.js（用于运行 `bridge.js`）及支持 WebTransport 的浏览器：Chrome 97+、Edge 98+、Firefox 115+、Opera 83+
+
+### 听众
+- 支持 WebTransport 的浏览器
+  - Chrome 97+、Edge 98+、Firefox 115+、Opera 83+
+  - **Safari**：iOS/macOS 26.4（2026 年 3 月）及以上版本无需开启实验功能即可使用 WebTransport
+- SuperSonic（已内置于 `listener.html` — 无需安装）
+
+> **iOS 注意事项：** 屏幕锁定或应用切换到后台时声音会停止。演出期间请保持屏幕常亮。
 
 ## 仓库结构
 
@@ -46,9 +65,10 @@
 ├── server/
 │   └── wt_oschub.py       # Hub 中继服务器
 ├── bridge-local/
-│   └── bridge.js          # 本地 UDP-WebSocket 桥接（选项 B）
+│   └── bridge.js          # 本地 UDP-WebSocket 桥接（选项 B，仅限表演者）
 ├── client-web/
-│   └── index.html         # Web 客户端（选项 B）
+│   ├── index.html         # 表演者 Web 客户端（选项 B）
+│   └── listener.html      # 听众页面（SuperSonic，无需 bridge.js）
 ├── local.py               # Python CLI 桥接（选项 A — 无需浏览器）
 ├── .gitignore
 ├── LICENSE                # GNU GPL v3
@@ -123,9 +143,11 @@ systemctl enable --now wt-oschub.timer
 
 ### B. 会话管理者
 
-将 Web 客户端的 URL 和唯一的会话 ID 分享给所有参与者。会话 ID 不得超过 64 个字符。
+将 Web 客户端（`index.html`）的 URL 和唯一的会话 ID 分享给表演者。  
+对于听众，请先在 `listener.html` 脚本开头的 `CONFIG` 中写入 Hub 的主机、端口以及相同的会话 ID，再发布页面，只需分享页面 URL（听众无需输入任何内容）。若要用同一个文件服务多个会话，可以通过 URL 中的 `?id=`、`?host=`、`?port=` 覆盖 `CONFIG`。  
+会话 ID 不得超过 64 个字符。
 
-### C. 参与者
+### C. 表演者
 
 #### 1. SuperCollider 设置
 
@@ -291,11 +313,11 @@ python local.py your-hub-server.com --session my-session
 
 在支持 WebTransport 的浏览器中打开 Web 客户端 URL，输入会话 ID（不超过 64 个字符）、显示名称（可选，不得包含 `/` 且不超过 64 个字符）、Hub Port（默认值：`8443`，请与 `--port` 保持一致）、Bridge Port（默认值：`8080`，请与 `--ws-port` 保持一致），然后点击 **Connect All**。连接完成后会显示客户端 ID 和显示名称。断线时会以指数退避（1 秒~30 秒）自动重连。
 
-#### 4. 发送 OSC 消息
+#### 4. 向其他表演者发送 OSC 消息
 
-所有参与者连接后，发送到 `~bridge` 的 OSC 消息将中继给所有参与者的 scsynth。sclang 的基本使用示例：
+**不带** `/listen/` 前缀发送到 `~bridge` 的 OSC 消息，将中继给其他所有表演者的 scsynth。
 
-> **注意：** 节点 ID 在会话内所有参与者之间共享。多个参与者使用相同 ID（例如 `11000`）时会发生冲突，一方的 `/n_set` 或 `/n_free` 可能影响另一方的节点。请考虑按参与者划分 ID 范围（例如从客户端 ID 推导），用 Group（`/g_new`）隔离各参与者的节点，或由单一发送者管理所有节点 ID。
+> **节点 ID 分配：** 连接时，Hub 按连接顺序为每位表演者分配节点 ID 范围（第 1 位：10000–19999，第 2 位：20000–29999，……）。该范围作为 `/welcome` 消息的第 3、第 4 个参数下发。请在分配的范围内使用，以避免冲突。
 
 ```supercollider
 // 发送目标：本地 Node.js 桥接
@@ -396,9 +418,55 @@ OSCdef(\pingReply, { |msg|
 // ~pingRoutine.stop;
 ```
 
+#### 6. 向 SuperSonic 听众发送 OSC
+
+在 OSC 地址前加上 `/listen/` 前缀，即可将其路由给运行 SuperSonic 的浏览器听众。Hub 转发前会去掉前缀，因此听众收到的是原始的 scsynth 命令。
+
+```supercollider
+~bridge = NetAddr("127.0.0.1", 57121);
+
+// 向听众发送 SynthDef（由 Hub 保存，并重发给后加入的听众）
+~def = SynthDef(\sine, {|freq=440, amp=0.2|
+    Out.ar(0, SinOsc.ar(freq, 0, amp).dup)
+});
+~bridge.sendMsg('/listen/d_recv', ~def.asBytes);
+
+// 发声（使用分配到的节点 ID 范围，例如第 1 位表演者为 10001–19999）
+~bridge.sendMsg('/listen/s_new', \sine, 10001, 0, 1, \freq, 432);
+
+// 修改参数
+~bridge.sendMsg('/listen/n_set', 10001, \freq, 648);
+
+// 释放节点
+~bridge.sendMsg('/listen/n_free', 10001);
+```
+
+**Hub 对 `/listen/` 消息的处理：**
+
+| 地址前缀 | Hub 的动作 |
+|------|------|
+| `/listen/d_recv` | 去掉前缀，通过帧化的流转发给听众，并**保存**以便重发给后加入的听众 |
+| `/listen/g_new`, `/listen/g_freeAll` | 去掉前缀并转发，**保存**到初始化集合中以便重发给后加入的听众 |
+| `/listen/s_new`、`/listen/n_set` 等 | 去掉前缀，仅转发给听众。不保存。 |
+
+> **Timetag 注意事项：** 听众的浏览器与表演者的机器各自拥有独立的时钟。对 timetag 敏感的 bundle，可以 (a) 不带 timetag 发送并接受少量时间偏差，或 (b) 预留 0.2–0.5 秒的提前量，并确保各机器已通过 NTP 同步。
+
+### D. 听众
+
+1. 在支持 WebTransport 的浏览器中打开 `listener.html`。
+2. Hub 地址和会话 ID 已由主办方预先设置，无需输入。
+3. 点击 **收听**（Listen）按钮。浏览器音频需要用户操作才能启动，因此在此时调用 `sonic.init()`。
+4. 页面以 `role=listener` 连接到 Hub，通过 WebTransport 流接收 OSC，并将每条消息传给 `sonic.sendOSC()`。
+
+页面的显示语言跟随浏览器的区域设置（en、ja、zh、ko、id、th、tl、vi）；其他区域设置显示为英语。
+
+> **流的帧格式：** 发送给听众的所有消息都带有 4 字节 big-endian 长度前缀。`listener.html` 会自动解析。如果自行制作听众页面，请去掉前 4 个字节，将剩余的 OSC 字节串传给 SuperSonic。
+
 ## 技术补充
 
 ### 流量路由
+
+**表演者 → 表演者路径**（无 `/listen/` 前缀）：
 
 满足以下条件的消息将通过 **WebTransport 流** 发送：
 - **OSC Bundle**（为保证 timetag 可靠性，始终通过流发送）
@@ -406,6 +474,10 @@ OSCdef(\pingReply, { |msg|
 - 数据大小超过 1000 字节
 
 其余情况优先使用 **数据报** 以最小化延迟。
+
+**表演者 → 听众路径**（`/listen/` 前缀）：
+
+所有消息均通过带 4 字节 big-endian 长度前缀的 **WebTransport 流** 发送。由于 SynthDef 数据可能有数 KB，而且混用流与数据报可能导致 `/d_recv` 与 `/s_new` 到达顺序颠倒，在 SuperSonic 中引发 "SynthDef not found"，因此不对听众使用数据报。
 
 ### 异步命令同步
 

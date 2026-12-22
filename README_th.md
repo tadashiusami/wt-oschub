@@ -1,6 +1,6 @@
 # WebTransport OSC Hub
 
-ระบบ relay OSC แบบสองทิศทาง ความหน่วงต่ำสำหรับ SuperCollider โดยใช้ WebTransport (HTTP/3)
+ระบบ relay OSC ความหน่วงต่ำสำหรับผู้แสดง (performer) SuperCollider และผู้ฟังผ่านเบราว์เซอร์ โดยใช้ WebTransport (HTTP/3)
 
 ## คุณสมบัติ
 
@@ -10,15 +10,26 @@
 - **การแยกเซสชัน**: รองรับหลายเซสชันที่เป็นอิสระโดยใช้ Session ID
 - **การแจ้งเตือนการเข้า/ออก**: Hub บรอดแคสต์ `/hub/join <name>` และ `/hub/leave <name>` เมื่อผู้เข้าร่วมเข้าหรือออกจากเซสชัน
 - **โหมดไม่เขียนใหม่**: Flag `--no-rewrite` ส่ง OSC frame แบบ verbatim โดยไม่เขียนที่อยู่ใหม่
+- **รองรับผู้ฟัง SuperSonic**: ผู้แสดงสามารถส่งคำสั่ง scsynth ไปยังผู้ฟังบนเบราว์เซอร์ที่รัน SuperSonic (scsynth ที่ทำงานในเบราว์เซอร์) ได้ Hub จะ route ข้อความเหล่านี้ผ่านเส้นทางเฉพาะสำหรับผู้ฟัง เก็บ SynthDef ไว้ และส่งซ้ำให้ผู้ฟังที่เข้าร่วมภายหลัง
 
 ## สถาปัตยกรรมระบบ
 
 | ส่วนประกอบ | คำอธิบาย |
 |-----------|---------|
-| **Hub Server** (`wt_oschub.py`) | Python server (aioquic) ที่ relay OSC ระหว่างไคลเอนต์ |
+| **Hub Server** (`wt_oschub.py`) | Python server (aioquic) ที่ relay OSC ระหว่างไคลเอนต์ จัดการบทบาทผู้แสดง/ผู้ฟัง และเก็บ SynthDef ไว้เพื่อส่งซ้ำ |
 | **Python Bridge** (`local.py`) | Python CLI bridge — เชื่อมต่อ SC โดยตรงกับ Hub (ไม่ต้องใช้เบราว์เซอร์) |
-| **Web Client** (`index.html`) | Transport ที่ใช้เบราว์เซอร์เชื่อมต่อกับ Hub |
+| **Web Client สำหรับผู้แสดง** (`index.html`) | Transport ที่ใช้เบราว์เซอร์เชื่อมต่อกับ Hub ในฐานะผู้แสดง |
 | **Local Bridge** (`bridge.js`) | Node.js bridge ที่เชื่อมต่อ SuperCollider (UDP) และ Web Client (WebSocket) |
+| **หน้าผู้ฟัง** (`listener.html`) | เชื่อมต่อกับ Hub ในฐานะผู้ฟัง รัน SuperSonic และเล่นคำสั่ง scsynth ที่ได้รับ ไม่ต้องใช้ bridge.js |
+
+## บทบาท: ผู้แสดงและผู้ฟัง
+
+Hub แยกบทบาทสองแบบด้วย query parameter `role=`:
+
+| บทบาท | URL parameter | ส่งได้ | รับได้ | ต้องใช้ bridge.js |
+|-------|---------------|--------|--------|-------------------|
+| ผู้แสดง | `role=performer` (ค่าเริ่มต้น) | ได้ | ได้ (จากผู้แสดงคนอื่น) | ใช่ |
+| ผู้ฟัง | `role=listener` | ไม่ได้ (ถูกทิ้ง) | ได้ (จากผู้แสดง ผ่าน stream) | ไม่ |
 
 ## เดโม
 
@@ -34,10 +45,18 @@ Hub เดโมสาธารณะพร้อมใช้งานที่ 
 - เซิร์ฟเวอร์สาธารณะที่มี IP/Domain คงที่
 - ใบรับรอง TLS ที่ถูกต้อง (เช่น Let's Encrypt)
 
-### สำหรับผู้เข้าร่วม
+### สำหรับผู้แสดง
 - SuperCollider (สภาพแวดล้อมใดก็ได้ที่ใช้ scsynth เป็น audio engine)
 - **ตัวเลือก A — Python CLI Bridge** (`local.py`): Python 3.10+ และ `pip install aioquic`
-- **ตัวเลือก B — เบราว์เซอร์ + Node.js Bridge**: Node.js (สำหรับ `bridge.js`) และเว็บเบราว์เซอร์ที่รองรับ WebTransport: Chrome 97+, Edge 98+, Firefox 115+, Opera 83+ (Safari ยังไม่รองรับในขณะนี้)
+- **ตัวเลือก B — เบราว์เซอร์ + Node.js Bridge**: Node.js (สำหรับ `bridge.js`) และเว็บเบราว์เซอร์ที่รองรับ WebTransport: Chrome 97+, Edge 98+, Firefox 115+, Opera 83+
+
+### สำหรับผู้ฟัง
+- เว็บเบราว์เซอร์ที่รองรับ WebTransport
+  - Chrome 97+, Edge 98+, Firefox 115+, Opera 83+
+  - **Safari**: ใช้ WebTransport ได้โดยไม่ต้องเปิด flag บน iOS/macOS 26.4 (มีนาคม 2026) ขึ้นไป
+- SuperSonic (โหลดใน `listener.html` — ไม่ต้องติดตั้ง)
+
+> **หมายเหตุสำหรับ iOS:** เสียงจะหยุดเมื่อหน้าจอล็อกหรือแอปไปอยู่เบื้องหลัง กรุณาเปิดหน้าจอไว้ตลอดการแสดง
 
 ## โครงสร้าง Repository
 
@@ -46,9 +65,10 @@ Hub เดโมสาธารณะพร้อมใช้งานที่ 
 ├── server/
 │   └── wt_oschub.py       # Hub relay server
 ├── bridge-local/
-│   └── bridge.js          # Local UDP-WebSocket bridge (ตัวเลือก B)
+│   └── bridge.js          # Local UDP-WebSocket bridge (ตัวเลือก B, เฉพาะผู้แสดง)
 ├── client-web/
-│   └── index.html         # Web client interface (ตัวเลือก B)
+│   ├── index.html         # Web client สำหรับผู้แสดง (ตัวเลือก B)
+│   └── listener.html      # หน้าผู้ฟัง (SuperSonic, ไม่ต้องใช้ bridge.js)
 ├── local.py               # Python CLI bridge (ตัวเลือก A — ไม่ต้องใช้เบราว์เซอร์)
 ├── .gitignore
 ├── LICENSE                # GNU GPL v3
@@ -123,9 +143,11 @@ systemctl enable --now wt-oschub.timer
 
 ### B. สำหรับ Session Manager
 
-แชร์ URL ของ Web Client และ Session ID ที่ไม่ซ้ำกันกับผู้เข้าร่วมทุกคน Session ID ต้องไม่เกิน 64 ตัวอักษร
+แชร์ URL ของ Web Client (`index.html`) และ Session ID ที่ไม่ซ้ำกันกับผู้แสดง  
+สำหรับผู้ฟัง ให้เขียน host/port ของ Hub และ Session ID เดียวกันลงในบล็อก `CONFIG` ที่ต้นสคริปต์ของ `listener.html` ก่อนเผยแพร่ แล้วแชร์เฉพาะ URL ของหน้า — ผู้ฟังไม่ต้องป้อนอะไรเลย (หากต้องการใช้ไฟล์เดียวกับหลายเซสชัน สามารถใช้ `?id=`, `?host=` และ `?port=` ใน URL เพื่อแทนที่ `CONFIG` ได้)  
+Session ID ต้องไม่เกิน 64 ตัวอักษร
 
-### C. สำหรับผู้เข้าร่วม
+### C. สำหรับผู้แสดง
 
 #### 1. การตั้งค่า SuperCollider
 
@@ -291,11 +313,11 @@ python local.py your-hub-server.com --session my-session
 
 เปิด URL ของ Web Client ในเบราว์เซอร์ที่รองรับ WebTransport ป้อน Session ID (ต้องไม่เกิน 64 ตัวอักษร) ชื่อที่แสดง (ทางเลือก ต้องไม่มี `/` หรือเกิน 64 ตัวอักษร) Hub Port (ค่าเริ่มต้น: `8443` ต้องตรงกับ `--port`) และ Bridge Port (ค่าเริ่มต้น: `8080` ต้องตรงกับ `--ws-port`) จากนั้นคลิก **Connect All** Client ID และชื่อที่แสดงจะปรากฏเมื่อเชื่อมต่อแล้ว หากการเชื่อมต่อล้มเหลว ไคลเอนต์จะเชื่อมต่อใหม่โดยอัตโนมัติด้วย exponential backoff (1s → 30s)
 
-#### 4. การส่งข้อความ OSC
+#### 4. การส่งข้อความ OSC ไปยังผู้แสดงคนอื่น
 
-เมื่อผู้เข้าร่วมทุกคนเชื่อมต่อแล้ว ข้อความ OSC ที่ส่งไปยัง `~bridge` จะถูก relay ไปยัง scsynth instance ของผู้เข้าร่วมทุกคน ต่อไปนี้เป็นตัวอย่างพื้นฐานโดยใช้ sclang:
+ข้อความ OSC ที่ส่งไปยัง `~bridge` **โดยไม่มี** คำนำหน้า `/listen/` จะถูก relay ไปยัง scsynth ของผู้แสดงคนอื่นทุกคน
 
-> **หมายเหตุ:** Node ID จะถูกแชร์กับผู้เข้าร่วมทุกคนในเซสชัน การใช้ ID เดียวกัน (เช่น `11000`) จากหลายผู้เข้าร่วมจะทำให้เกิดความขัดแย้ง — `/n_set` หรือ `/n_free` ของผู้เข้าร่วมคนหนึ่งจะส่งผลต่อ node ของอีกคน พิจารณาแบ่งช่วง ID ตามผู้เข้าร่วม (เช่น ดึงมาจาก client ID) ใช้ Group (`/g_new`) เพื่อแยก node ของผู้เข้าร่วมแต่ละคน หรือกำหนดผู้ส่งคนเดียวที่ควบคุม node ID ทั้งหมด
+> **การกำหนด Node ID:** เมื่อเชื่อมต่อ Hub จะกำหนดช่วง node ID ให้ผู้แสดงแต่ละคนตามลำดับการเชื่อมต่อ (คนที่ 1: 10000–19999, คนที่ 2: 20000–29999, …) ช่วงนี้จะส่งมาในข้อความ `/welcome` เป็นอาร์กิวเมนต์ที่ 3 และ 4 ให้ใช้ภายในช่วงที่ได้รับเพื่อหลีกเลี่ยงความขัดแย้ง
 
 ```supercollider
 // เป้าหมาย: local Node.js bridge
@@ -396,9 +418,55 @@ OSCdef(\pingReply, { |msg|
 // ~pingRoutine.stop;
 ```
 
+#### 6. การส่ง OSC ไปยังผู้ฟัง SuperSonic
+
+เติมคำนำหน้า `/listen/` ให้กับที่อยู่ OSC ใดก็ได้เพื่อ route ไปยังผู้ฟังบนเบราว์เซอร์ที่รัน SuperSonic Hub จะตัดคำนำหน้าออกก่อนส่งต่อ ผู้ฟังจึงได้รับคำสั่ง scsynth ดั้งเดิม
+
+```supercollider
+~bridge = NetAddr("127.0.0.1", 57121);
+
+// ส่ง SynthDef ไปยังผู้ฟัง (Hub เก็บไว้และส่งซ้ำให้ผู้ฟังที่เข้าร่วมภายหลัง)
+~def = SynthDef(\sine, {|freq=440, amp=0.2|
+    Out.ar(0, SinOsc.ar(freq, 0, amp).dup)
+});
+~bridge.sendMsg('/listen/d_recv', ~def.asBytes);
+
+// เล่นโน้ต (ใช้ช่วง node ID ที่ได้รับ เช่น 10001–19999 สำหรับผู้แสดงคนที่ 1)
+~bridge.sendMsg('/listen/s_new', \sine, 10001, 0, 1, \freq, 432);
+
+// เปลี่ยนพารามิเตอร์
+~bridge.sendMsg('/listen/n_set', 10001, \freq, 648);
+
+// ปล่อย node
+~bridge.sendMsg('/listen/n_free', 10001);
+```
+
+**สิ่งที่ Hub ทำกับข้อความ `/listen/`:**
+
+| คำนำหน้าที่อยู่ | การทำงานของ Hub |
+|------|------|
+| `/listen/d_recv` | ตัดคำนำหน้า ส่งต่อให้ผู้ฟังผ่าน stream แบบมีกรอบ และ**เก็บไว้**เพื่อส่งซ้ำให้ผู้ฟังที่เข้าร่วมภายหลัง |
+| `/listen/g_new`, `/listen/g_freeAll` | ตัดคำนำหน้า ส่งต่อ และ**เก็บไว้**ในชุดเริ่มต้นเพื่อส่งซ้ำให้ผู้ฟังที่เข้าร่วมภายหลัง |
+| `/listen/s_new`, `/listen/n_set` ฯลฯ | ตัดคำนำหน้า ส่งต่อให้ผู้ฟังเท่านั้น ไม่เก็บไว้ |
+
+> **หมายเหตุเรื่อง timetag:** เบราว์เซอร์ของผู้ฟังและเครื่องของผู้แสดงมีนาฬิกาแยกกัน สำหรับ bundle ที่ขึ้นกับ timetag ให้ (a) ส่งโดยไม่มี timetag และยอมรับความคลาดเคลื่อนเล็กน้อย หรือ (b) เผื่อเวลาล่วงหน้า 0.2–0.5 วินาที และตรวจสอบว่าเครื่องซิงโครไนซ์ด้วย NTP แล้ว
+
+### D. สำหรับผู้ฟัง
+
+1. เปิด `listener.html` ในเบราว์เซอร์ที่รองรับ WebTransport
+2. ผู้จัดได้ตั้งค่าที่อยู่ Hub และ Session ID ไว้แล้ว จึงไม่ต้องป้อนอะไร
+3. คลิก **ฟัง** (Listen) ซึ่งจะเรียก `sonic.init()` — เสียงในเบราว์เซอร์ต้องเริ่มจากการกระทำของผู้ใช้
+4. หน้าจะเชื่อมต่อในฐานะ `role=listener` รับ OSC ผ่าน WebTransport stream และส่งแต่ละข้อความไปยัง `sonic.sendOSC()`
+
+ข้อความบนหน้าจะเป็นไปตาม locale ของเบราว์เซอร์ (en, ja, zh, ko, id, th, tl, vi) locale อื่นจะแสดงเป็นภาษาอังกฤษ
+
+> **การจัดกรอบ stream:** ข้อความทั้งหมดที่ส่งถึงผู้ฟังมีคำนำหน้าความยาว 4 ไบต์แบบ big-endian `listener.html` จะแยกวิเคราะห์ให้อัตโนมัติ หากสร้างหน้าผู้ฟังเอง ให้ตัด 4 ไบต์แรกออกเพื่อได้ไบต์ OSC ดิบสำหรับส่งให้ SuperSonic
+
 ## บันทึกทางเทคนิค
 
 ### การ Routing Traffic
+
+**เส้นทางผู้แสดง → ผู้แสดง** (ไม่มีคำนำหน้า `/listen/`):
 
 ข้อความถูก route ไปยัง **WebTransport Stream** หาก:
 - ข้อความเป็น **OSC Bundle** (ส่งผ่าน Stream เสมอเพื่อการส่ง timetag ที่เชื่อถือได้)
@@ -406,6 +474,10 @@ OSCdef(\pingReply, { |msg|
 - ขนาดข้อมูลเกิน 1000 ไบต์
 
 มิฉะนั้น **Datagram** จะถูกใช้เพื่อความหน่วงต่ำสุด
+
+**เส้นทางผู้แสดง → ผู้ฟัง** (คำนำหน้า `/listen/`):
+
+ข้อความทั้งหมดใช้ **WebTransport Stream** พร้อมคำนำหน้าความยาว 4 ไบต์แบบ big-endian ไม่ใช้ datagram กับผู้ฟัง เพราะ SynthDef อาจมีขนาดหลายกิโลไบต์ และการผสม stream กับ datagram อาจทำให้ `/d_recv` และ `/s_new` มาถึงผิดลำดับ จนเกิด "SynthDef not found" ใน SuperSonic
 
 ### การซิงโครไนซ์คำสั่ง Async
 
