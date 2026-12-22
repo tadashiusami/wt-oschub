@@ -96,6 +96,22 @@ python wt_oschub.py --cert /path/to/fullchain.pem --key /path/to/privkey.pem
 | `--max-msg-size` | 65536 | 每条消息的最大字节数 |
 | `--rate-limit` | 200 | 每个客户端每秒最大消息数 |
 | `--log-level` | INFO | 日志级别：`DEBUG`、`INFO`、`WARNING`、`ERROR` |
+| `--performer-keys` | 与 `wt_oschub.py` 同目录的 `performer_keys.json` | 按会话记录表演者密钥的 JSON 文件（仅在文件存在时使用；文件变更后自动重新读取） |
+
+#### 表演者密钥（可选）
+
+会话 ID 写在 `listener.html` 的源代码中，任何打开听众页面的人都能看到。为防止这些人以表演者身份加入，可以为会话设置表演者密钥：在 `wt_oschub.py` 同目录下创建 `performer_keys.json`（或用 `--performer-keys` 指定其他文件）。
+
+```json
+{
+  "your-session-id": "a-long-random-key"
+}
+```
+
+- 加入文件中所列会话的表演者必须发送匹配的密钥（`index.html` 的 **Performer Key** 栏，或 `local.py` 的 `--key`）。否则 Hub 返回 HTTP 403，并且不会中继该连接的任何数据。
+- 听众无需密钥。未列在文件中的会话与以前一样对所有人开放。
+- 文件每次变更都会重新读取，因此添加或修改密钥无需重启。如果编辑后文件无法读取，Hub 会继续使用之前的密钥并记录错误。
+- 可用 `openssl rand -hex 16` 等命令生成密钥。请将文件设为仅本人可读（`chmod 600`），并只把密钥交给该会话的表演者。
 
 然后在支持 HTTPS 的 Web 服务器上托管 `index.html`。
 
@@ -146,6 +162,8 @@ systemctl enable --now wt-oschub.timer
 将 Web 客户端（`index.html`）的 URL 和唯一的会话 ID 分享给表演者。  
 对于听众，请先在 `listener.html` 脚本开头的 `CONFIG` 中写入 Hub 的主机、端口以及相同的会话 ID，再发布页面，只需分享页面 URL（听众无需输入任何内容）。若要用同一个文件服务多个会话，可以通过 URL 中的 `?id=`、`?host=`、`?port=` 覆盖 `CONFIG`。  
 会话 ID 不得超过 64 个字符。
+
+如果 Hub 为该会话设置了表演者密钥（参见 A 中的“表演者密钥”），请只告诉表演者，切勿写入 `listener.html`。
 
 ### C. 表演者
 
@@ -303,6 +321,7 @@ python local.py your-hub-server.com --session my-session
 | `--osc-port` | 57121 | 本地 OSC 接收端口 |
 | `--session` | （提示输入） | 要加入的会话 ID |
 | `--name` | （可选） | 显示名称 |
+| `--key` | （可选） | 表演者密钥（会话受保护时） |
 | `--insecure` | — | 禁用 TLS 证书验证（用于自签名证书） |
 
 连接完成后，控制台将显示分配的名称和 ID。OSC 路由（数据报或流）遵循与浏览器客户端相同的规则。如果连接断开，桥接将以指数退避（1 秒~30 秒）自动重连。
@@ -311,7 +330,7 @@ python local.py your-hub-server.com --session my-session
 
 #### 3. Web 连接
 
-在支持 WebTransport 的浏览器中打开 Web 客户端 URL，输入会话 ID（不超过 64 个字符）、显示名称（可选，不得包含 `/` 且不超过 64 个字符）、Hub Port（默认值：`8443`，请与 `--port` 保持一致）、Bridge Port（默认值：`8080`，请与 `--ws-port` 保持一致），然后点击 **Connect All**。连接完成后会显示客户端 ID 和显示名称。断线时会以指数退避（1 秒~30 秒）自动重连。
+在支持 WebTransport 的浏览器中打开 Web 客户端 URL，输入会话 ID（不超过 64 个字符）、显示名称（可选，不得包含 `/` 且不超过 64 个字符）、Hub Port（默认值：`8443`，请与 `--port` 保持一致）、Bridge Port（默认值：`8080`，请与 `--ws-port` 保持一致），然后点击 **Connect All**。连接完成后会显示客户端 ID 和显示名称。断线时会以指数退避（1 秒~30 秒）自动重连。如果主办方给了你表演者密钥（Performer Key），也请一并输入。浏览器不会告知 Hub 拒绝连接的原因，因此缺少密钥或密钥错误时只会显示 "Opening handshake failed."。
 
 #### 4. 向其他表演者发送 OSC 消息
 

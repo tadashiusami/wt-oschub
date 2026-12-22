@@ -28,3 +28,6 @@ Thumbs.db
 .idea/
 *.swp
 *.swo
+
+# Performer keys (secret, per deployment)
+performer_keys.json

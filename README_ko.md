@@ -96,6 +96,22 @@ python wt_oschub.py --cert /path/to/fullchain.pem --key /path/to/privkey.pem
 | `--max-msg-size` | 65536 | 메시지당 최대 크기（바이트） |
 | `--rate-limit` | 200 | 클라이언트당 최대 메시지 수／초 |
 | `--log-level` | INFO | 로그 레벨: `DEBUG`、`INFO`、`WARNING`、`ERROR` |
+| `--performer-keys` | `wt_oschub.py`와 같은 폴더의 `performer_keys.json` | 세션별 퍼포머 키를 적은 JSON 파일（파일이 있을 때만 사용, 변경되면 자동으로 다시 읽음） |
+
+#### 퍼포머 키（선택 사항）
+
+세션 ID는 `listener.html`의 소스에 적혀 있으므로, 리스너 페이지를 연 사람은 누구나 읽을 수 있습니다. 그런 사람이 퍼포머로 참여하지 못하게 하려면 세션에 퍼포머 키를 설정합니다. `wt_oschub.py`와 같은 폴더에 `performer_keys.json`을 만드세요（다른 위치라면 `--performer-keys`로 지정）.
+
+```json
+{
+  "your-session-id": "a-long-random-key"
+}
+```
+
+- 파일에 있는 세션에 참여하는 퍼포머는 일치하는 키를 보내야 합니다（`index.html`의 **Performer Key** 칸, 또는 `local.py`의 `--key`）. 그렇지 않으면 허브는 HTTP 403을 반환하고 그 연결의 데이터를 전혀 중계하지 않습니다.
+- 리스너에게는 키가 필요 없습니다. 파일에 없는 세션은 이전처럼 누구나 참여할 수 있습니다.
+- 파일은 변경될 때마다 다시 읽히므로 키를 추가하거나 바꿀 때 재시작이 필요 없습니다. 편집 실수로 파일을 읽을 수 없게 되면 허브는 이전 키를 계속 사용하고 오류를 로그에 남깁니다.
+- 키는 `openssl rand -hex 16` 등으로 만드세요. 파일은 다른 사람이 읽을 수 없게 하고（`chmod 600`）, 키는 해당 세션의 퍼포머에게만 전달하세요.
 
 이후 HTTPS를 지원하는 웹 서버에서 `index.html`을 호스팅합니다.
 
@@ -146,6 +162,8 @@ systemctl enable --now wt-oschub.timer
 퍼포머에게는 웹 클라이언트（`index.html`）의 URL과 고유한 세션 ID를 공유합니다.  
 리스너용으로는 `listener.html` 스크립트 맨 앞의 `CONFIG`에 허브의 호스트·포트와 같은 세션 ID를 적은 뒤 배포하고, 페이지 URL만 공유합니다（리스너는 아무것도 입력하지 않습니다）. 하나의 파일을 여러 세션에서 재사용하려면 URL의 `?id=`·`?host=`·`?port=`로 `CONFIG`를 덮어쓸 수 있습니다.  
 세션 ID는 64자를 초과하지 않아야 합니다.
+
+허브에 해당 세션의 퍼포머 키를 설정한 경우（A의 "퍼포머 키" 참조）, 키는 퍼포머에게만 알리고 `listener.html`에는 절대 적지 마세요.
 
 ### C. 퍼포머
 
@@ -303,6 +321,7 @@ python local.py your-hub-server.com --session my-session
 | `--osc-port` | 57121 | 로컬 OSC 수신 포트 |
 | `--session` | （프롬프트） | 참가할 세션 ID |
 | `--name` | （선택사항） | 표시 이름 |
+| `--key` | （선택사항） | 퍼포머 키（보호된 세션인 경우） |
 | `--insecure` | — | TLS 인증서 검증 비활성화（자가 서명 인증서용） |
 
 연결이 완료되면 할당된 이름과 ID가 콘솔에 표시됩니다. OSC 라우팅（데이터그램 또는 스트림）은 브라우저 클라이언트와 동일한 규칙을 따릅니다. 연결이 끊어지면 지수 백오프（1초~30초）로 자동 재연결합니다.
@@ -311,7 +330,7 @@ python local.py your-hub-server.com --session my-session
 
 #### 3. 웹 연결
 
-WebTransport 지원 브라우저에서 웹 클라이언트 URL을 열고, 세션 ID（64자 이하）·표시 이름（선택 사항, `/` 포함 불가, 64자 이하）·Hub Port（기본값: `8443`、`--port`에 맞게 조정）·Bridge Port（기본값: `8080`、`--ws-port`에 맞게 조정）를 입력하고 **Connect All**을 클릭합니다. 연결이 완료되면 클라이언트 ID와 표시 이름이 표시됩니다. 연결이 끊어지면 지수 백오프（1초~30초）로 자동 재연결합니다.
+WebTransport 지원 브라우저에서 웹 클라이언트 URL을 열고, 세션 ID（64자 이하）·표시 이름（선택 사항, `/` 포함 불가, 64자 이하）·Hub Port（기본값: `8443`、`--port`에 맞게 조정）·Bridge Port（기본값: `8080`、`--ws-port`에 맞게 조정）를 입력하고 **Connect All**을 클릭합니다. 연결이 완료되면 클라이언트 ID와 표시 이름이 표시됩니다. 연결이 끊어지면 지수 백오프（1초~30초）로 자동 재연결합니다. 주최자에게서 퍼포머 키（Performer Key）를 받았다면 함께 입력합니다. 브라우저는 허브가 연결을 거부한 이유를 알려주지 않으므로, 키가 없거나 틀려도 "Opening handshake failed."로만 표시됩니다.
 
 #### 4. 다른 퍼포머에게 OSC 메시지 전송
 

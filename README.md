@@ -96,6 +96,22 @@ Additional options (all optional):
 | `--max-msg-size` | 65536 | Max OSC message size in bytes per message |
 | `--rate-limit` | 200 | Max messages per second per client |
 | `--log-level` | INFO | Log level: `DEBUG`, `INFO`, `WARNING`, `ERROR` |
+| `--performer-keys` | `performer_keys.json` next to `wt_oschub.py` | JSON file of performer keys per session (used only if it exists; re-read when it changes) |
+
+#### Performer Keys (optional)
+
+The Session ID is written in the source of `listener.html`, so anyone who opens the listener page can read it. To stop such people from joining as performers, give the session a performer key: create `performer_keys.json` next to `wt_oschub.py` (or point `--performer-keys` at another file).
+
+```json
+{
+  "your-session-id": "a-long-random-key"
+}
+```
+
+- Performers joining a listed session must send the matching key (the **Performer Key** field in `index.html`, or `--key` in `local.py`). Otherwise the Hub answers HTTP 403 and relays nothing from that connection.
+- Listeners never need a key. Sessions not in the file stay open as before.
+- The file is re-read whenever it changes, so adding or changing keys needs no restart. If an edit leaves the file unreadable, the Hub keeps the previous keys and logs an error.
+- Generate keys with e.g. `openssl rand -hex 16`. Keep the file private (`chmod 600`) and give each key only to that session's performers.
 
 Then host `index.html` on an HTTPS-enabled web server.
 
@@ -146,6 +162,8 @@ systemctl enable --now wt-oschub.timer
 Share the Web Client URL (`index.html`) and a unique Session ID with performers.  
 For listeners, write the Hub host/port and the same Session ID into the `CONFIG` block at the top of the script in `listener.html` before serving it, then share only the page URL — listeners don't type anything. (To reuse one file for several sessions, `?id=`, `?host=` and `?port=` in the URL override `CONFIG`.)  
 Session IDs must not exceed 64 characters.
+
+If the Hub has a performer key for the session (see *Performer Keys* in section A), give it to the performers only — never put it in `listener.html`.
 
 ### C. For Performers
 
@@ -303,6 +321,7 @@ Options:
 | `--osc-port` | 57121 | Local OSC receive port |
 | `--session` | *(prompted)* | Session ID to join |
 | `--name` | *(optional)* | Your display name |
+| `--key` | *(optional)* | Performer key, if the session is protected |
 | `--insecure` | — | Disable TLS certificate verification (for self-signed certs) |
 
 On connect, the console prints your assigned name and ID. OSC routing (datagram vs. stream) follows the same rules as the browser client. If the connection drops, the bridge reconnects automatically with exponential backoff (1 s → 30 s).
@@ -311,7 +330,7 @@ On connect, the console prints your assigned name and ID. OSC routing (datagram 
 
 #### 3. Web Connection
 
-Open the Web Client URL in a WebTransport-capable browser. Enter the Session ID (must not exceed 64 characters), optionally your display name (must not contain `/` or exceed 64 characters), the Hub Port (default: `8443`, must match `--port`), and the Bridge Port (default: `8080`, must match `--ws-port`). Then click **Connect All**. Your Client ID and display name will be shown once connected. If the connection drops, the client reconnects automatically with exponential backoff (1 s → 30 s).
+Open the Web Client URL in a WebTransport-capable browser. Enter the Session ID (must not exceed 64 characters), optionally your display name (must not contain `/` or exceed 64 characters), the Hub Port (default: `8443`, must match `--port`), and the Bridge Port (default: `8080`, must match `--ws-port`). Then click **Connect All**. Your Client ID and display name will be shown once connected. If the connection drops, the client reconnects automatically with exponential backoff (1 s → 30 s). If the organizer gave you a Performer Key, enter it as well. Browsers don't report why the Hub refused a connection, so a missing or wrong key only shows up as "Opening handshake failed."
 
 #### 4. Sending OSC Messages to Other Performers
 

@@ -41,6 +41,10 @@
             <input type="text" id="sessionId" placeholder="Enter session ID">
         </div>
         <div class="input-group">
+            <label>Performer Key:</label>
+            <input type="password" id="performerKey" placeholder="Only if the organizer gave you one" autocomplete="off">
+        </div>
+        <div class="input-group">
             <label>Your Name:</label>
             <input type="text" id="displayName" placeholder="Enter your name (optional)">
         </div>
@@ -229,8 +233,10 @@
             }
 
             const hubPort = document.getElementById('hubPort').value.trim() || '8443';
+            const keyInput = document.getElementById('performerKey').value;
             const nameParam = nameInput ? `&name=${encodeURIComponent(nameInput)}` : '';
-            const fullUrl = `https://${baseUrl}:${hubPort}/join?id=${sid}${nameParam}`;
+            const keyParam  = keyInput  ? `&key=${encodeURIComponent(keyInput)}`   : '';
+            const fullUrl = `https://${baseUrl}:${hubPort}/join?id=${encodeURIComponent(sid)}${nameParam}${keyParam}`;
 
             try {
                 addLog(`Connecting to Hub: https://${escapeHtml(baseUrl)}:${escapeHtml(hubPort)} (Session: ${escapeHtml(sid)})...`);
@@ -253,12 +259,22 @@
                     addLog(`<span style='color:#ff4444;'>Hub rejected: name already in use in this session.</span>`);
                     document.getElementById('connectBtn').disabled = false;
                     return 'rejected';
+                } else if (msg.includes('403')) {
+                    addLog(`<span style='color:#ff4444;'>Hub rejected: this session needs the correct Performer Key.</span>`);
+                    document.getElementById('connectBtn').disabled = false;
+                    return 'rejected';
                 } else if (msg.includes('400') || msg.includes('503')) {
                     addLog(`<span style='color:#ff4444;'>Hub rejected connection: ${escapeHtml(msg)}</span>`);
                     document.getElementById('connectBtn').disabled = false;
                     return 'rejected';
                 } else {
-                    addLog(`Hub connection failed: ${escapeHtml(msg)}`);
+                    // Browsers don't expose the HTTP status of a refused WebTransport
+                    // handshake (Chrome just says "Opening handshake failed."), so a
+                    // wrong Performer Key looks like any other failure here.
+                    const hint = /handshake/i.test(msg)
+                        ? ' — check the Session ID and, for a protected session, the Performer Key'
+                        : '';
+                    addLog(`Hub connection failed: ${escapeHtml(msg)}${hint}`);
                     if (!opts.fromReconnect) {
                         document.getElementById('connectBtn').disabled = false;
                     }

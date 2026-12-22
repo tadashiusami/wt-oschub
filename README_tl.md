@@ -96,6 +96,22 @@ Karagdagang mga opsyon (lahat ay opsyonal):
 | `--max-msg-size` | 65536 | Max na laki ng OSC mensahe sa bytes bawat mensahe |
 | `--rate-limit` | 200 | Max na mensahe bawat segundo bawat kliyente |
 | `--log-level` | INFO | Log level: `DEBUG`, `INFO`, `WARNING`, `ERROR` |
+| `--performer-keys` | `performer_keys.json` katabi ng `wt_oschub.py` | JSON file ng mga performer key bawat session (ginagamit lang kung mayroon; binabasa muli kapag nagbago) |
+
+#### Mga Performer Key (opsyonal)
+
+Nakasulat ang Session ID sa source ng `listener.html`, kaya mababasa ito ng sinumang magbukas ng pahina ng tagapakinig. Para hindi sila makasali bilang performer, bigyan ng performer key ang session: gumawa ng `performer_keys.json` katabi ng `wt_oschub.py` (o ituro ang `--performer-keys` sa ibang file).
+
+```json
+{
+  "your-session-id": "a-long-random-key"
+}
+```
+
+- Ang mga performer na sumasali sa session na nakalista ay dapat magpadala ng tugmang key (ang field na **Performer Key** sa `index.html`, o `--key` sa `local.py`). Kung hindi, sasagot ang Hub ng HTTP 403 at walang ire-relay mula sa koneksyong iyon.
+- Hindi kailangan ng key ang mga tagapakinig. Ang mga session na wala sa file ay bukas pa rin tulad ng dati.
+- Binabasa muli ang file tuwing nagbabago ito, kaya walang restart na kailangan sa pagdagdag o pagpalit ng key. Kung hindi na mabasa ang file dahil sa maling edit, patuloy na gagamitin ng Hub ang dating mga key at magtatala ng error.
+- Gumawa ng key gamit ang hal. `openssl rand -hex 16`. Panatilihing pribado ang file (`chmod 600`) at ibigay ang bawat key sa mga performer lamang ng session na iyon.
 
 Pagkatapos ay i-host ang `index.html` sa HTTPS-enabled na web server.
 
@@ -146,6 +162,8 @@ systemctl enable --now wt-oschub.timer
 Ibahagi ang URL ng Web Client (`index.html`) at isang natatanging Session ID sa mga performer.  
 Para sa mga tagapakinig, isulat ang host/port ng Hub at ang parehong Session ID sa `CONFIG` block sa simula ng script ng `listener.html` bago ito i-serve, at pagkatapos ay ibahagi lamang ang URL ng pahina — walang kailangang i-type ang mga tagapakinig. (Para magamit ang isang file sa maraming session, ino-override ng `?id=`, `?host=` at `?port=` sa URL ang `CONFIG`.)  
 Ang mga Session ID ay hindi dapat lumampas sa 64 na karakter.
+
+Kung may performer key ang Hub para sa session (tingnan ang *Mga Performer Key* sa seksyon A), ibigay ito sa mga performer lamang — huwag itong ilagay sa `listener.html`.
 
 ### C. Para sa mga Performer
 
@@ -303,6 +321,7 @@ Mga opsyon:
 | `--osc-port` | 57121 | Lokal na port na tinatanggap ng OSC |
 | `--session` | *(tinanong)* | ID ng session na sasalihan |
 | `--name` | *(opsyonal)* | Iyong display name |
+| `--key` | *(opsyonal)* | Performer key, kung protektado ang session |
 | `--insecure` | — | I-disable ang TLS certificate verification (para sa self-signed na certificate) |
 
 Sa koneksyon, ipinapakita ng console ang iyong itinalaging pangalan at ID. Ang OSC routing (datagram kumpara sa stream) ay sumusunod sa parehong mga patakaran tulad ng browser client. Kung bumaba ang koneksyon, awtomatikong muling kokonekta ang bridge na may exponential backoff (1s → 30s).
@@ -311,7 +330,7 @@ Sa koneksyon, ipinapakita ng console ang iyong itinalaging pangalan at ID. Ang O
 
 #### 3. Koneksyon sa Web
 
-Buksan ang URL ng Web Client sa isang browser na sumusuporta sa WebTransport. Ilagay ang Session ID (hindi dapat lumampas sa 64 na karakter), opsyonal ang display name (hindi dapat maglaman ng `/` o lumampas sa 64 na karakter), ang Hub Port (default: `8443`, dapat tumugma sa `--port`), at ang Bridge Port (default: `8080`, dapat tumugma sa `--ws-port`). Pagkatapos ay i-click ang **Connect All**. Ang iyong Client ID at display name ay ipapakita kapag nakakonekta na. Kung bumaba ang koneksyon, ang kliyente ay awtomatikong muling kokonekta na may exponential backoff (1s → 30s).
+Buksan ang URL ng Web Client sa isang browser na sumusuporta sa WebTransport. Ilagay ang Session ID (hindi dapat lumampas sa 64 na karakter), opsyonal ang display name (hindi dapat maglaman ng `/` o lumampas sa 64 na karakter), ang Hub Port (default: `8443`, dapat tumugma sa `--port`), at ang Bridge Port (default: `8080`, dapat tumugma sa `--ws-port`). Pagkatapos ay i-click ang **Connect All**. Ang iyong Client ID at display name ay ipapakita kapag nakakonekta na. Kung bumaba ang koneksyon, ang kliyente ay awtomatikong muling kokonekta na may exponential backoff (1s → 30s). Kung binigyan ka ng organizer ng Performer Key, ilagay rin ito. Hindi sinasabi ng browser kung bakit tinanggihan ng Hub ang koneksyon, kaya ang nawawala o maling key ay lalabas lamang bilang "Opening handshake failed."
 
 #### 4. Pagpapadala ng OSC Message sa Ibang Performer
 

@@ -5,8 +5,11 @@ License: GNU GPL v3
 """
 
 import asyncio
+import hmac
+import json
 import logging
 import argparse
+import os
 import random
 import string
 import struct
@@ -29,6 +32,56 @@ logger = logging.getLogger("oschub")
 MAX_NAME_LENGTH = 64        # max display name length in characters
 MAX_SESSION_ID_LENGTH = 64  # max session ID length in characters
 NODE_ID_RANGE = 10000       # node ID range per performer (1st: 10000–19999, etc.)
+DEFAULT_PERFORMER_KEYS = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                      "performer_keys.json")
+
+
+# ─────────────────────── Performer keys ─────────────────────────────
+#
+# A JSON object mapping session IDs to performer keys:
+#     {"fa9d6d92184800d9": "some-long-random-key", ...}
+# Performers joining a listed session must send the matching key (?key=).
+# Listeners never need a key. Sessions not listed stay open as before.
+# The file is re-read whenever it changes, so no restart is needed.
+
+class PerformerKeys:
+    def __init__(self, path: str | None):
+        self.path = path
+        self._mtime: float | None = None
+        self._keys: dict[str, str] = {}
+
+    def _reload(self):
+        if not self.path:
+            return
+        try:
+            mtime = os.stat(self.path).st_mtime
+        except FileNotFoundError:
+            if self._keys:
+                logger.warning(f"[KEYS] {self.path} removed — all sessions are open")
+            self._keys, self._mtime = {}, None
+            return
+        if mtime == self._mtime:
+            return
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict) or not all(
+                    isinstance(k, str) and isinstance(v, str) and v for k, v in data.items()):
+                raise ValueError('expected {"session_id": "key", ...} with non-empty keys')
+        except (OSError, ValueError) as e:
+            # Keep the previous keys: a broken edit must not open protected sessions
+            logger.error(f"[KEYS] Could not load {self.path}: {e} — keeping previous keys")
+            return
+        self._keys, self._mtime = data, mtime
+        logger.info(f"[KEYS] Loaded {len(data)} protected session(s) from {self.path}")
+
+    def check(self, session_id: str, key: str) -> bool:
+        """True if a performer may join session_id with this key."""
+        self._reload()
+        expected = self._keys.get(session_id)
+        if expected is None:
+            return True  # unprotected session
+        return hmac.compare_digest(key.encode("utf-8"), expected.encode("utf-8"))
 
 # ─────────────────────── OSC helper functions ───────────────────────
 
@@ -191,6 +244,7 @@ class OSCHubProtocol(QuicConnectionProtocol):
     max_msg_size: int = 65536  # bytes
     rate_limit: int = 200      # messages per second per client
     no_rewrite: bool = False   # set by --no-rewrite flag
+    performer_keys = PerformerKeys(None)  # set by --performer-keys
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -199,6 +253,7 @@ class OSCHubProtocol(QuicConnectionProtocol):
         self.client_id = None
         self.display_name = None
         self.role: str = "performer"       # "performer" | "listener"
+        self.joined: bool = False          # True only after the Hub accepted the join
         self.node_id_base: int | None = None
         self.webtransport_stream_id = None
         self._rate_count = 0
@@ -216,8 +271,8 @@ class OSCHubProtocol(QuicConnectionProtocol):
                 self._on_connect(http_event)
 
             elif isinstance(http_event, DatagramReceived):
-                if self.role == "listener":
-                    return  # listeners are receive-only
+                if not self.joined or self.role == "listener":
+                    return  # not accepted (e.g. 403), or listener: receive-only
                 if not self._check_limits(http_event.data):
                     continue
                 address = parse_osc_address(http_event.data)
@@ -232,8 +287,8 @@ class OSCHubProtocol(QuicConnectionProtocol):
                     self.broadcast_data(http_event.data, is_datagram=True)
 
             elif isinstance(http_event, WebTransportStreamDataReceived):
-                if self.role == "listener":
-                    return  # listeners are receive-only
+                if not self.joined or self.role == "listener":
+                    return  # not accepted (e.g. 403), or listener: receive-only
                 sid = http_event.stream_id
                 buf = self._stream_buffers.get(sid, b'') + http_event.data
                 if len(buf) > OSCHubProtocol.max_msg_size:
@@ -295,6 +350,21 @@ class OSCHubProtocol(QuicConnectionProtocol):
             self._on_connect_performer(http_event, params)
 
     def _on_connect_performer(self, http_event, params):
+        # Protected sessions require the performer key (listeners never do)
+        key = params.get('key', [''])[0]
+        if not self.performer_keys.check(self.session_id, key):
+            self._http.send_headers(
+                stream_id=http_event.stream_id,
+                headers=[(b":status", b"403")]
+            )
+            self.transmit()
+            logger.warning(
+                f"[!] Rejected performer in session '{self.session_id}': "
+                + ("missing performer key" if not key else "wrong performer key")
+            )
+            self.session_id = None  # not joined: keep it out of /who and leave handling
+            return
+
         # Generate a unique client ID within the session
         existing_ids = set(self.sessions[self.session_id].keys())
         for _ in range(10):
@@ -354,6 +424,7 @@ class OSCHubProtocol(QuicConnectionProtocol):
 
         self.display_name = display_name
         self.sessions[self.session_id][self.client_id] = self
+        self.joined = True
 
         # Assign node ID range
         state = _session_state[self.session_id]
@@ -385,6 +456,7 @@ class OSCHubProtocol(QuicConnectionProtocol):
 
     def _on_connect_listener(self, http_event, params):
         self._listeners[self.session_id].add(self)
+        self.joined = True
 
         self._http.send_headers(
             stream_id=http_event.stream_id,
@@ -653,6 +725,10 @@ async def main():
                         help="Max messages per second per client (default: 200)")
     parser.add_argument("--no-rewrite", action="store_true",
                         help="Disable OSC address rewriting (pass frames through verbatim)")
+    parser.add_argument("--performer-keys", default=DEFAULT_PERFORMER_KEYS, metavar="FILE",
+                        help="JSON file mapping session IDs to performer keys "
+                             "(default: performer_keys.json next to this script; "
+                             "used only if it exists; re-read when it changes)")
     parser.add_argument("--log-level", default="INFO",
                         choices=["DEBUG", "INFO", "WARNING", "ERROR"],
                         help="Log level (default: INFO)")
@@ -666,6 +742,10 @@ async def main():
     OSCHubProtocol.max_msg_size = args.max_msg_size
     OSCHubProtocol.rate_limit = args.rate_limit
     OSCHubProtocol.no_rewrite = args.no_rewrite
+    OSCHubProtocol.performer_keys = PerformerKeys(args.performer_keys)
+    OSCHubProtocol.performer_keys._reload()
+    if not OSCHubProtocol.performer_keys._mtime:
+        logger.info(f"[KEYS] No performer keys file ({args.performer_keys}) — all sessions are open")
     logger.info(
         f"Limits: max_msg_size={args.max_msg_size} bytes, "
         f"rate_limit={args.rate_limit} msg/s"

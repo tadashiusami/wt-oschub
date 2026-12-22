@@ -96,6 +96,22 @@ Các tùy chọn bổ sung (tất cả đều tùy chọn):
 | `--max-msg-size` | 65536 | Kích thước tin nhắn OSC tối đa tính bằng byte |
 | `--rate-limit` | 200 | Số tin nhắn tối đa mỗi giây mỗi client |
 | `--log-level` | INFO | Mức độ log: `DEBUG`, `INFO`, `WARNING`, `ERROR` |
+| `--performer-keys` | `performer_keys.json` cạnh `wt_oschub.py` | File JSON chứa khóa performer theo từng session (chỉ dùng nếu file tồn tại; tự đọc lại khi thay đổi) |
+
+#### Khóa Performer (tùy chọn)
+
+Session ID được ghi trong mã nguồn của `listener.html`, nên bất kỳ ai mở trang người nghe đều đọc được. Để ngăn những người này tham gia với vai trò performer, hãy đặt khóa performer cho session: tạo `performer_keys.json` cạnh `wt_oschub.py` (hoặc trỏ `--performer-keys` đến file khác).
+
+```json
+{
+  "your-session-id": "a-long-random-key"
+}
+```
+
+- Performer tham gia session có trong file phải gửi khóa khớp (ô **Performer Key** trong `index.html`, hoặc `--key` trong `local.py`). Nếu không, Hub trả về HTTP 403 và không relay bất cứ dữ liệu nào từ kết nối đó.
+- Người nghe không bao giờ cần khóa. Các session không có trong file vẫn mở như trước.
+- File được đọc lại mỗi khi thay đổi, nên thêm hoặc đổi khóa không cần khởi động lại. Nếu chỉnh sửa làm file không đọc được, Hub tiếp tục dùng khóa cũ và ghi lỗi vào log.
+- Tạo khóa bằng ví dụ `openssl rand -hex 16`. Giữ file riêng tư (`chmod 600`) và chỉ đưa mỗi khóa cho performer của session đó.
 
 Sau đó host `index.html` trên web server có hỗ trợ HTTPS.
 
@@ -146,6 +162,8 @@ systemctl enable --now wt-oschub.timer
 Chia sẻ URL Web Client (`index.html`) và Session ID duy nhất với các performer.  
 Với người nghe, hãy ghi host/port của Hub và cùng Session ID vào khối `CONFIG` ở đầu script của `listener.html` trước khi phục vụ trang, rồi chỉ chia sẻ URL của trang — người nghe không cần nhập gì. (Để dùng một file cho nhiều session, `?id=`, `?host=` và `?port=` trên URL sẽ ghi đè `CONFIG`.)  
 Session ID không được vượt quá 64 ký tự.
+
+Nếu Hub có khóa performer cho session (xem *Khóa Performer* ở mục A), chỉ đưa khóa cho performer — tuyệt đối không ghi vào `listener.html`.
 
 ### C. Dành cho Performer
 
@@ -303,6 +321,7 @@ Các tùy chọn:
 | `--osc-port` | 57121 | Cổng nhận OSC cục bộ |
 | `--session` | *(được hỏi)* | ID session muốn tham gia |
 | `--name` | *(tùy chọn)* | Tên hiển thị của bạn |
+| `--key` | *(tùy chọn)* | Khóa performer, nếu session được bảo vệ |
 | `--insecure` | — | Tắt xác minh chứng chỉ TLS (dành cho chứng chỉ tự ký) |
 
 Khi kết nối, console hiển thị tên và ID được cấp. OSC routing (datagram hay stream) tuân theo cùng quy tắc với browser client. Nếu kết nối bị ngắt, bridge tự động kết nối lại với exponential backoff (1s → 30s).
@@ -311,7 +330,7 @@ Khi kết nối, console hiển thị tên và ID được cấp. OSC routing (d
 
 #### 3. Kết nối Web
 
-Mở URL Web Client trong trình duyệt hỗ trợ WebTransport. Nhập Session ID (không được vượt quá 64 ký tự), tùy chọn tên hiển thị (không được chứa `/` hoặc vượt quá 64 ký tự), Hub Port (mặc định: `8443`, phải khớp với `--port`), và Bridge Port (mặc định: `8080`, phải khớp với `--ws-port`). Sau đó nhấp **Connect All**. Client ID và tên hiển thị sẽ được hiển thị khi kết nối. Nếu kết nối bị ngắt, client tự động kết nối lại với exponential backoff (1s → 30s).
+Mở URL Web Client trong trình duyệt hỗ trợ WebTransport. Nhập Session ID (không được vượt quá 64 ký tự), tùy chọn tên hiển thị (không được chứa `/` hoặc vượt quá 64 ký tự), Hub Port (mặc định: `8443`, phải khớp với `--port`), và Bridge Port (mặc định: `8080`, phải khớp với `--ws-port`). Sau đó nhấp **Connect All**. Client ID và tên hiển thị sẽ được hiển thị khi kết nối. Nếu kết nối bị ngắt, client tự động kết nối lại với exponential backoff (1s → 30s). Nếu ban tổ chức đưa cho bạn Performer Key, hãy nhập cả khóa đó. Trình duyệt không cho biết lý do Hub từ chối kết nối, nên thiếu khóa hoặc sai khóa chỉ hiện là "Opening handshake failed."
 
 #### 4. Gửi Tin nhắn OSC đến Các Performer Khác
 

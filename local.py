@@ -29,6 +29,9 @@ parser.add_argument("--sc-port",  type=int, default=57120, help="SC receive port
 parser.add_argument("--osc-port", type=int, default=57121, help="Local OSC receive port (default: 57121)")
 parser.add_argument("--session",  default=None, help="Session ID (prompted if omitted)")
 parser.add_argument("--name",     default=None, help="Your display name (optional)")
+parser.add_argument("--key",      default=None,
+                    help="Performer key for protected sessions (from the organizer; "
+                         "omit for open sessions)")
 parser.add_argument("--insecure", action="store_true",
                     help="Disable TLS certificate verification (for self-signed certs)")
 args = parser.parse_args()
@@ -101,6 +104,7 @@ class WTBridgeProtocol(QuicConnectionProtocol):
         self._http = H3Connection(self._quic, enable_webtransport=True)
         self._session_stream_id = None
         self._ready = asyncio.Event()
+        self._rejected_status: bytes | None = None
         self._recv_queue: asyncio.Queue = asyncio.Queue()
         self._stream_buffers: dict = {}
 
@@ -120,7 +124,8 @@ class WTBridgeProtocol(QuicConnectionProtocol):
                     self._session_stream_id = http_event.stream_id
                     self._ready.set()
                 else:
-                    print(f"[error] Hub rejected connection: HTTP {status.decode()}", flush=True)
+                    self._rejected_status = status
+                    self._ready.set()
 
             elif isinstance(http_event, DatagramReceived):
                 self._recv_queue.put_nowait(http_event.data)
@@ -225,7 +230,9 @@ async def run():
     t = threading.Thread(target=udp_receiver, args=(proto_ref, loop_ref), daemon=True)
     t.start()
 
-    qs = urlencode({'id': MY_SESSION, **({'name': args.name} if args.name else {})})
+    qs = urlencode({'id': MY_SESSION,
+                    **({'name': args.name} if args.name else {}),
+                    **({'key': args.key} if args.key else {})})
     path      = f'/join?{qs}'
     authority = f'{args.server}:{args.port}'
 
@@ -260,6 +267,17 @@ async def run():
                     await asyncio.sleep(reconnect_delay)
                     reconnect_delay = min(reconnect_delay * 2, RECONNECT_DELAY_MAX)
                     continue
+
+                status = protocol._rejected_status
+                if status is not None:
+                    proto_ref[0] = None
+                    if status == b'403':
+                        print("[error] Hub rejected connection: this session needs a performer key "
+                              + ("(--key was not given)" if not args.key else "(the --key is wrong)"),
+                              flush=True)
+                    else:
+                        print(f"[error] Hub rejected connection: HTTP {status.decode()}", flush=True)
+                    return  # retrying with the same settings would only fail again
 
                 # キープアライブを起動（20秒ごとにpingを送信）
                 asyncio.create_task(keepalive(protocol))

@@ -96,6 +96,22 @@ Opsi tambahan (semua opsional):
 | `--max-msg-size` | 65536 | Ukuran pesan OSC maksimal dalam byte per pesan |
 | `--rate-limit` | 200 | Pesan maksimal per detik per klien |
 | `--log-level` | INFO | Tingkat log: `DEBUG`, `INFO`, `WARNING`, `ERROR` |
+| `--performer-keys` | `performer_keys.json` di samping `wt_oschub.py` | File JSON berisi kunci performer per session (dipakai hanya jika ada; dibaca ulang saat berubah) |
+
+#### Kunci Performer (opsional)
+
+Session ID tertulis di source `listener.html`, sehingga siapa pun yang membuka halaman pendengar dapat membacanya. Untuk mencegah mereka bergabung sebagai performer, beri session sebuah kunci performer: buat `performer_keys.json` di samping `wt_oschub.py` (atau arahkan `--performer-keys` ke file lain).
+
+```json
+{
+  "your-session-id": "a-long-random-key"
+}
+```
+
+- Performer yang bergabung ke session yang terdaftar harus mengirim kunci yang cocok (kolom **Performer Key** di `index.html`, atau `--key` di `local.py`). Jika tidak, Hub menjawab HTTP 403 dan tidak merelay apa pun dari koneksi tersebut.
+- Pendengar tidak pernah memerlukan kunci. Session yang tidak ada di file tetap terbuka seperti sebelumnya.
+- File dibaca ulang setiap kali berubah, jadi menambah atau mengubah kunci tidak memerlukan restart. Jika suntingan membuat file tidak terbaca, Hub tetap memakai kunci sebelumnya dan mencatat error.
+- Buat kunci dengan mis. `openssl rand -hex 16`. Jaga file tetap privat (`chmod 600`) dan berikan setiap kunci hanya kepada performer session tersebut.
 
 Kemudian host `index.html` di web server yang mendukung HTTPS.
 
@@ -146,6 +162,8 @@ systemctl enable --now wt-oschub.timer
 Bagikan URL Web Client (`index.html`) dan Session ID unik kepada performer.  
 Untuk pendengar, tuliskan host/port Hub dan Session ID yang sama di blok `CONFIG` di awal skrip `listener.html` sebelum menyajikannya, lalu bagikan hanya URL halamannya — pendengar tidak perlu mengetik apa pun. (Untuk memakai satu file bagi beberapa session, `?id=`, `?host=`, dan `?port=` di URL akan menimpa `CONFIG`.)  
 ID Session tidak boleh melebihi 64 karakter.
+
+Jika Hub memiliki kunci performer untuk session tersebut (lihat *Kunci Performer* di bagian A), berikan hanya kepada performer — jangan pernah menuliskannya di `listener.html`.
 
 ### C. Untuk Performer
 
@@ -303,6 +321,7 @@ Opsi:
 | `--osc-port` | 57121 | Port penerima OSC lokal |
 | `--session` | *(ditanya)* | ID session yang akan dimasuki |
 | `--name` | *(opsional)* | Nama tampilan Anda |
+| `--key` | *(opsional)* | Kunci performer, jika session dilindungi |
 | `--insecure` | — | Nonaktifkan verifikasi sertifikat TLS (untuk sertifikat self-signed) |
 
 Setelah terhubung, konsol menampilkan nama dan ID yang ditetapkan. Routing OSC (datagram vs. stream) mengikuti aturan yang sama seperti browser client. Jika koneksi terputus, bridge akan terhubung kembali secara otomatis dengan exponential backoff (1 dtk → 30 dtk).
@@ -311,7 +330,7 @@ Setelah terhubung, konsol menampilkan nama dan ID yang ditetapkan. Routing OSC (
 
 #### 3. Koneksi Web
 
-Buka URL Web Client di browser yang mendukung WebTransport. Masukkan Session ID (tidak boleh melebihi 64 karakter), opsional nama tampilan (tidak boleh mengandung `/` atau melebihi 64 karakter), Hub Port (default: `8443`, harus sesuai dengan `--port`), dan Bridge Port (default: `8080`, harus sesuai dengan `--ws-port`). Kemudian klik **Connect All**. Client ID dan nama tampilan akan ditampilkan setelah terhubung. Jika koneksi terputus, klien secara otomatis terhubung kembali dengan exponential backoff (1d → 30d).
+Buka URL Web Client di browser yang mendukung WebTransport. Masukkan Session ID (tidak boleh melebihi 64 karakter), opsional nama tampilan (tidak boleh mengandung `/` atau melebihi 64 karakter), Hub Port (default: `8443`, harus sesuai dengan `--port`), dan Bridge Port (default: `8080`, harus sesuai dengan `--ws-port`). Kemudian klik **Connect All**. Client ID dan nama tampilan akan ditampilkan setelah terhubung. Jika koneksi terputus, klien secara otomatis terhubung kembali dengan exponential backoff (1d → 30d). Jika penyelenggara memberi Anda Performer Key, masukkan juga. Browser tidak memberi tahu alasan Hub menolak koneksi, sehingga kunci yang tidak ada atau salah hanya tampil sebagai "Opening handshake failed."
 
 #### 4. Mengirim Pesan OSC ke Performer Lain
 
