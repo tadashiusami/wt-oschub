@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="ja">
+<html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -14,7 +14,13 @@
     WebTransport はこのページのホスト名の :8443 に接続する。
     Cloudflare 経由のホスト（UDP を通さない）ではなく、サーバー直結のホストから配信すること。
 
-    URL で初期値を指定できる:  listener.html?id=<セッションID>&port=8443&host=<ハブのホスト>
+    接続先（ハブのホスト・ポート・セッションID）は、主催者が下の <script> 冒頭の
+    CONFIG に書いておく。リスナーは何も入力せず「聴く」を押すだけでよい。
+    1つのファイルを複数セッションで使い回す場合は、URL で上書きもできる:
+      listener.html?id=<セッションID>&port=8443&host=<ハブのホスト>
+
+    表示言語はブラウザのロケール（navigator.languages）に合わせる。
+    対応: en, ja, zh, ko, id, th, tl, vi。それ以外は英語。
   -->
   <style>
     body { font-family: monospace; background: #111; color: #ccc; padding: 20px; }
@@ -22,6 +28,7 @@
     button { font-size: 1.2em; padding: 10px 24px; margin-right: 10px; cursor: pointer; }
     button:disabled { cursor: default; opacity: .5; }
     #status { margin: 12px 0; }
+    #sessionInfo { color: #888; }
     #log { border: 1px solid #333; height: 320px; overflow-y: scroll;
            padding: 8px; background: #000; font-size: 11px; }
     .err { color: #f66; }
@@ -30,32 +37,237 @@
   </style>
 </head>
 <body>
-  <h2>OSC Hub リスナー</h2>
+  <h2 data-i18n="title">OSC Hub Listener</h2>
+  <div id="sessionInfo"></div>
+  <br>
 
-  <label>Hub アドレス:
-    <input id="hubHost" value="" placeholder="(このページのホスト)" style="width:200px">
-    :<input id="hubPort" value="8443" style="width:60px">
-  </label>
-  &nbsp;
-  <label>Session ID:
-    <input id="sessionId" value="" style="width:120px">
-  </label>
-  <br><br>
-
-  <button id="btnListen">聴く</button>
-  <button id="btnStop" disabled>停止</button>
-  <label style="margin-left:16px">音量:
+  <button id="btnListen" data-i18n="listen">Listen</button>
+  <button id="btnStop" data-i18n="stop" disabled>Stop</button>
+  <label style="margin-left:16px"><span data-i18n="volume">Volume</span>:
     <input type="range" id="volume" min="0" max="1" step="0.01" value="0.8">
   </label>
   <label style="margin-left:16px">
-    <input type="checkbox" id="showOsc"> 受信OSCを表示
+    <input type="checkbox" id="showOsc"> <span data-i18n="showOsc">Show received OSC</span>
   </label>
 
-  <div id="status">状態: 待機中</div>
+  <div id="status"></div>
   <div id="log"></div>
 
   <script type="module">
     import { SuperSonic } from "/supersonic/supersonic.js";
+
+    // ═════════════════════ 主催者が設定する項目 / Organizer settings ═════════════════════
+    // 公演ごとにここを書き換えて配信する。リスナーは入力不要。
+    // Edit these per performance before serving the page. Listeners enter nothing.
+    const CONFIG = {
+      hubHost:   '',      // 空ならこのページのホスト名 / empty = this page's hostname
+      hubPort:   '8443',
+      sessionId: '',      // パフォーマーと同じセッションID / same Session ID as the performers
+    };
+    // URL の ?host= / ?port= / ?id= があればそちらを優先（1ファイルを使い回す場合用）
+    // ?host= / ?port= / ?id= in the URL override CONFIG (to reuse one file for several sessions)
+    {
+      const q = new URLSearchParams(location.search);
+      if (q.get('host')) CONFIG.hubHost   = q.get('host');
+      if (q.get('port')) CONFIG.hubPort   = q.get('port');
+      if (q.get('id'))   CONFIG.sessionId = q.get('id');
+    }
+    // ═══════════════════════════════════════════════════════════════════════════════
+
+    // ───────────────────── 表示言語 / i18n ────────────────────────
+    const MESSAGES = {
+      en: {
+        title: 'OSC Hub Listener', listen: 'Listen', stop: 'Stop', volume: 'Volume',
+        showOsc: 'Show received OSC', statusLabel: 'Status',
+        sessionInfo: (s) => `Session: ${s}`,
+        idle: 'Ready', startingSonic: 'Starting SuperSonic…', connecting: 'Connecting…',
+        connected: (s) => `Connected (session ${s}) — waiting for the performance`,
+        connectFailed: 'Connection failed', disconnected: 'Disconnected', stopped: 'Stopped',
+        noWT: 'This browser does not support WebTransport (requires Chrome, Edge, Firefox, or Safari 26.4+)',
+        noSession: 'This page has no Session ID configured. Please contact the organizer.',
+        sonicStarted: (m) => `SuperSonic started (mode: ${m})`,
+        sonicError: (e) => `SuperSonic error: ${e}`,
+        connectedLog: 'Connected. SynthDefs stored on the Hub, if any, arrive first.',
+        hubClosed: 'The Hub closed the connection',
+        connLost: (e) => `Connection lost: ${e}`,
+        error: (e) => `Error: ${e}`,
+        stoppedLog: 'Stopped',
+        streamError: (e) => `Stream processing error: ${e}`,
+        recvError: (e) => `Stream receive error: ${e}`,
+        shortData: (a, b) => `Incomplete data: expected ${a} bytes, got ${b}`,
+        oscStarted: 'Started receiving OSC',
+        sendOscError: (e) => `sendOSC error: ${e}`,
+      },
+      ja: {
+        title: 'OSC Hub リスナー', listen: '聴く', stop: '停止', volume: '音量',
+        showOsc: '受信OSCを表示', statusLabel: '状態',
+        sessionInfo: (s) => `セッション: ${s}`,
+        idle: '待機中', startingSonic: 'SuperSonic を起動中…', connecting: '接続中…',
+        connected: (s) => `接続済み（セッション ${s}）— 演奏を待っています`,
+        connectFailed: '接続失敗', disconnected: '切断', stopped: '停止',
+        noWT: 'このブラウザは WebTransport に対応していません（Chrome、Edge、Firefox、Safari 26.4 以降が必要）',
+        noSession: 'このページにはセッションIDが設定されていません。主催者にお問い合わせください。',
+        sonicStarted: (m) => `SuperSonic 起動（mode: ${m}）`,
+        sonicError: (e) => `SuperSonic エラー: ${e}`,
+        connectedLog: '接続しました。ハブが保存している SynthDef があれば先に届きます',
+        hubClosed: 'ハブとの接続が閉じられました',
+        connLost: (e) => `接続が切れました: ${e}`,
+        error: (e) => `エラー: ${e}`,
+        stoppedLog: '停止しました',
+        streamError: (e) => `ストリーム処理エラー: ${e}`,
+        recvError: (e) => `ストリーム受信エラー: ${e}`,
+        shortData: (a, b) => `データ不足: 期待 ${a} バイト、取得 ${b} バイト`,
+        oscStarted: 'OSC の受信を始めました',
+        sendOscError: (e) => `sendOSC エラー: ${e}`,
+      },
+      zh: {
+        title: 'OSC Hub 听众', listen: '收听', stop: '停止', volume: '音量',
+        showOsc: '显示收到的 OSC', statusLabel: '状态',
+        sessionInfo: (s) => `会话: ${s}`,
+        idle: '就绪', startingSonic: '正在启动 SuperSonic…', connecting: '正在连接…',
+        connected: (s) => `已连接（会话 ${s}）— 等待演出开始`,
+        connectFailed: '连接失败', disconnected: '已断开', stopped: '已停止',
+        noWT: '此浏览器不支持 WebTransport（需要 Chrome、Edge、Firefox 或 Safari 26.4 及以上）',
+        noSession: '此页面未设置会话 ID，请联系主办方。',
+        sonicStarted: (m) => `SuperSonic 已启动（mode: ${m}）`,
+        sonicError: (e) => `SuperSonic 错误: ${e}`,
+        connectedLog: '已连接。Hub 中保存的 SynthDef（如有）会先送达',
+        hubClosed: 'Hub 关闭了连接',
+        connLost: (e) => `连接中断: ${e}`,
+        error: (e) => `错误: ${e}`,
+        stoppedLog: '已停止',
+        streamError: (e) => `流处理错误: ${e}`,
+        recvError: (e) => `流接收错误: ${e}`,
+        shortData: (a, b) => `数据不完整: 应为 ${a} 字节，实际 ${b} 字节`,
+        oscStarted: '开始接收 OSC',
+        sendOscError: (e) => `sendOSC 错误: ${e}`,
+      },
+      ko: {
+        title: 'OSC Hub 리스너', listen: '듣기', stop: '정지', volume: '음량',
+        showOsc: '수신 OSC 표시', statusLabel: '상태',
+        sessionInfo: (s) => `세션: ${s}`,
+        idle: '대기 중', startingSonic: 'SuperSonic 시작 중…', connecting: '연결 중…',
+        connected: (s) => `연결됨 (세션 ${s}) — 공연을 기다리는 중`,
+        connectFailed: '연결 실패', disconnected: '연결 끊김', stopped: '정지됨',
+        noWT: '이 브라우저는 WebTransport를 지원하지 않습니다 (Chrome, Edge, Firefox 또는 Safari 26.4 이상 필요)',
+        noSession: '이 페이지에 세션 ID가 설정되어 있지 않습니다. 주최자에게 문의하세요.',
+        sonicStarted: (m) => `SuperSonic 시작됨 (mode: ${m})`,
+        sonicError: (e) => `SuperSonic 오류: ${e}`,
+        connectedLog: '연결되었습니다. Hub에 저장된 SynthDef가 있으면 먼저 도착합니다',
+        hubClosed: 'Hub가 연결을 종료했습니다',
+        connLost: (e) => `연결이 끊어졌습니다: ${e}`,
+        error: (e) => `오류: ${e}`,
+        stoppedLog: '정지했습니다',
+        streamError: (e) => `스트림 처리 오류: ${e}`,
+        recvError: (e) => `스트림 수신 오류: ${e}`,
+        shortData: (a, b) => `데이터 부족: ${a}바이트 예상, ${b}바이트 수신`,
+        oscStarted: 'OSC 수신을 시작했습니다',
+        sendOscError: (e) => `sendOSC 오류: ${e}`,
+      },
+      id: {
+        title: 'OSC Hub Pendengar', listen: 'Dengarkan', stop: 'Berhenti', volume: 'Volume',
+        showOsc: 'Tampilkan OSC yang diterima', statusLabel: 'Status',
+        sessionInfo: (s) => `Sesi: ${s}`,
+        idle: 'Siap', startingSonic: 'Memulai SuperSonic…', connecting: 'Menghubungkan…',
+        connected: (s) => `Terhubung (sesi ${s}) — menunggu pertunjukan`,
+        connectFailed: 'Gagal terhubung', disconnected: 'Terputus', stopped: 'Berhenti',
+        noWT: 'Browser ini tidak mendukung WebTransport (perlu Chrome, Edge, Firefox, atau Safari 26.4+)',
+        noSession: 'Halaman ini belum diatur ID Sesinya. Silakan hubungi penyelenggara.',
+        sonicStarted: (m) => `SuperSonic dimulai (mode: ${m})`,
+        sonicError: (e) => `Kesalahan SuperSonic: ${e}`,
+        connectedLog: 'Terhubung. SynthDef yang tersimpan di Hub, jika ada, akan tiba lebih dulu',
+        hubClosed: 'Hub menutup koneksi',
+        connLost: (e) => `Koneksi terputus: ${e}`,
+        error: (e) => `Kesalahan: ${e}`,
+        stoppedLog: 'Dihentikan',
+        streamError: (e) => `Kesalahan pemrosesan stream: ${e}`,
+        recvError: (e) => `Kesalahan penerimaan stream: ${e}`,
+        shortData: (a, b) => `Data tidak lengkap: diharapkan ${a} byte, diterima ${b} byte`,
+        oscStarted: 'Mulai menerima OSC',
+        sendOscError: (e) => `Kesalahan sendOSC: ${e}`,
+      },
+      th: {
+        title: 'OSC Hub ผู้ฟัง', listen: 'ฟัง', stop: 'หยุด', volume: 'ระดับเสียง',
+        showOsc: 'แสดง OSC ที่ได้รับ', statusLabel: 'สถานะ',
+        sessionInfo: (s) => `เซสชัน: ${s}`,
+        idle: 'พร้อม', startingSonic: 'กำลังเริ่ม SuperSonic…', connecting: 'กำลังเชื่อมต่อ…',
+        connected: (s) => `เชื่อมต่อแล้ว (เซสชัน ${s}) — กำลังรอการแสดง`,
+        connectFailed: 'เชื่อมต่อไม่สำเร็จ', disconnected: 'ตัดการเชื่อมต่อแล้ว', stopped: 'หยุดแล้ว',
+        noWT: 'เบราว์เซอร์นี้ไม่รองรับ WebTransport (ต้องใช้ Chrome, Edge, Firefox หรือ Safari 26.4 ขึ้นไป)',
+        noSession: 'หน้านี้ยังไม่ได้ตั้งค่า Session ID กรุณาติดต่อผู้จัด',
+        sonicStarted: (m) => `เริ่ม SuperSonic แล้ว (mode: ${m})`,
+        sonicError: (e) => `ข้อผิดพลาด SuperSonic: ${e}`,
+        connectedLog: 'เชื่อมต่อแล้ว หากมี SynthDef ที่ Hub เก็บไว้ จะได้รับก่อน',
+        hubClosed: 'Hub ปิดการเชื่อมต่อ',
+        connLost: (e) => `การเชื่อมต่อขาดหาย: ${e}`,
+        error: (e) => `ข้อผิดพลาด: ${e}`,
+        stoppedLog: 'หยุดแล้ว',
+        streamError: (e) => `ข้อผิดพลาดในการประมวลผลสตรีม: ${e}`,
+        recvError: (e) => `ข้อผิดพลาดในการรับสตรีม: ${e}`,
+        shortData: (a, b) => `ข้อมูลไม่ครบ: ควรได้ ${a} ไบต์ ได้รับ ${b} ไบต์`,
+        oscStarted: 'เริ่มรับ OSC แล้ว',
+        sendOscError: (e) => `ข้อผิดพลาด sendOSC: ${e}`,
+      },
+      tl: {
+        title: 'OSC Hub Tagapakinig', listen: 'Makinig', stop: 'Ihinto', volume: 'Lakas ng tunog',
+        showOsc: 'Ipakita ang natanggap na OSC', statusLabel: 'Katayuan',
+        sessionInfo: (s) => `Session: ${s}`,
+        idle: 'Handa', startingSonic: 'Sinisimulan ang SuperSonic…', connecting: 'Kumokonekta…',
+        connected: (s) => `Nakakonekta (session ${s}) — naghihintay sa pagtatanghal`,
+        connectFailed: 'Nabigo ang koneksyon', disconnected: 'Nadiskonekta', stopped: 'Nakahinto',
+        noWT: 'Hindi sinusuportahan ng browser na ito ang WebTransport (kailangan ang Chrome, Edge, Firefox, o Safari 26.4+)',
+        noSession: 'Walang nakatakdang Session ID ang pahinang ito. Makipag-ugnayan sa organizer.',
+        sonicStarted: (m) => `Nagsimula ang SuperSonic (mode: ${m})`,
+        sonicError: (e) => `Error sa SuperSonic: ${e}`,
+        connectedLog: 'Nakakonekta. Unang darating ang mga SynthDef na nakaimbak sa Hub, kung mayroon',
+        hubClosed: 'Isinara ng Hub ang koneksyon',
+        connLost: (e) => `Naputol ang koneksyon: ${e}`,
+        error: (e) => `Error: ${e}`,
+        stoppedLog: 'Inihinto',
+        streamError: (e) => `Error sa pagproseso ng stream: ${e}`,
+        recvError: (e) => `Error sa pagtanggap ng stream: ${e}`,
+        shortData: (a, b) => `Kulang ang data: inaasahan ${a} byte, natanggap ${b} byte`,
+        oscStarted: 'Nagsimulang tumanggap ng OSC',
+        sendOscError: (e) => `Error sa sendOSC: ${e}`,
+      },
+      vi: {
+        title: 'OSC Hub Người nghe', listen: 'Nghe', stop: 'Dừng', volume: 'Âm lượng',
+        showOsc: 'Hiển thị OSC nhận được', statusLabel: 'Trạng thái',
+        sessionInfo: (s) => `Phiên: ${s}`,
+        idle: 'Sẵn sàng', startingSonic: 'Đang khởi động SuperSonic…', connecting: 'Đang kết nối…',
+        connected: (s) => `Đã kết nối (phiên ${s}) — đang chờ buổi biểu diễn`,
+        connectFailed: 'Kết nối thất bại', disconnected: 'Đã ngắt kết nối', stopped: 'Đã dừng',
+        noWT: 'Trình duyệt này không hỗ trợ WebTransport (cần Chrome, Edge, Firefox hoặc Safari 26.4 trở lên)',
+        noSession: 'Trang này chưa được cấu hình Session ID. Vui lòng liên hệ ban tổ chức.',
+        sonicStarted: (m) => `Đã khởi động SuperSonic (mode: ${m})`,
+        sonicError: (e) => `Lỗi SuperSonic: ${e}`,
+        connectedLog: 'Đã kết nối. SynthDef được lưu trên Hub (nếu có) sẽ đến trước',
+        hubClosed: 'Hub đã đóng kết nối',
+        connLost: (e) => `Mất kết nối: ${e}`,
+        error: (e) => `Lỗi: ${e}`,
+        stoppedLog: 'Đã dừng',
+        streamError: (e) => `Lỗi xử lý stream: ${e}`,
+        recvError: (e) => `Lỗi nhận stream: ${e}`,
+        shortData: (a, b) => `Dữ liệu không đủ: cần ${a} byte, nhận được ${b} byte`,
+        oscStarted: 'Bắt đầu nhận OSC',
+        sendOscError: (e) => `Lỗi sendOSC: ${e}`,
+      },
+    };
+    // ブラウザの希望言語を順に見て、最初に対応しているものを使う。なければ英語。
+    // Filipino は "fil" で来ることもあるので tl に寄せる。
+    const LANG = (() => {
+      const prefs = navigator.languages?.length ? navigator.languages : [navigator.language || 'en'];
+      for (const p of prefs) {
+        let base = String(p).toLowerCase().split('-')[0];
+        if (base === 'fil') base = 'tl';
+        if (MESSAGES[base]) return base;
+      }
+      return 'en';
+    })();
+    const T = MESSAGES[LANG];
+    document.documentElement.lang = LANG;
+    document.title = `${T.title} — SuperSonic`;
+    for (const el of document.querySelectorAll('[data-i18n]')) el.textContent = T[el.dataset.i18n];
 
     // ───────────────────── 定数 ──────────────────────────────────
     // パフォーマーは sclang と同じく既定グループ 1 に /s_new する前提
@@ -83,19 +295,18 @@
       while (el.childNodes.length > 500) el.removeChild(el.firstChild);
       el.scrollTop = el.scrollHeight;
     }
-    function setStatus(msg) { $('status').textContent = '状態: ' + msg; }
+    function setStatus(msg) { $('status').textContent = `${T.statusLabel}: ${msg}`; }
     function volume() { return parseFloat($('volume').value); }
 
-    // URL の ?id= / ?port= / ?host= を初期値に使う
-    {
-      const q = new URLSearchParams(location.search);
-      if (q.get('id'))   $('sessionId').value = q.get('id');
-      if (q.get('port')) $('hubPort').value   = q.get('port');
-      if (q.get('host')) $('hubHost').value   = q.get('host');
-    }
+    setStatus(T.idle);
+    const SESSION = CONFIG.sessionId.trim();
+    if (SESSION) $('sessionInfo').textContent = T.sessionInfo(SESSION);
 
     if (typeof WebTransport === 'undefined') {
-      log('このブラウザは WebTransport に対応していません（Chrome、Edge、Firefox、Safari 26.4 以降が必要）', 'err');
+      log(T.noWT, 'err');
+      $('btnListen').disabled = true;
+    } else if (!SESSION) {
+      log(T.noSession, 'err');
       $('btnListen').disabled = true;
     }
 
@@ -123,27 +334,27 @@
           log(`scsynth: ${msg.slice(1).join(' ')}`, 'err');
         }
       });
-      sonic.on('error', (e) => log(`SuperSonic エラー: ${e?.message ?? e}`, 'err'));
+      sonic.on('error', (e) => log(T.sonicError(e?.message ?? e), 'err'));
 
       await sonic.init();
-      log(`SuperSonic 起動（mode: ${sonic.mode}）`, 'ok');
+      log(T.sonicStarted(sonic.mode), 'ok');
     }
 
     // ───────────────────── WebTransport 接続 ─────────────────────
     async function startListening() {
-      const session = $('sessionId').value.trim();
-      if (!session) { log('Session ID を入力してください', 'err'); return; }
+      const session = SESSION;
+      if (!session) { log(T.noSession, 'err'); return; }
 
       $('btnListen').disabled = true;
       try {
-        setStatus('SuperSonic を起動中…');
+        setStatus(T.startingSonic);
         await initSuperSonic();
 
-        const host = $('hubHost').value.trim() || location.hostname;
-        const port = $('hubPort').value.trim() || '8443';
+        const host = CONFIG.hubHost.trim() || location.hostname;
+        const port = String(CONFIG.hubPort).trim() || '8443';
         const url  = `https://${host}:${port}/join?id=${encodeURIComponent(session)}&role=listener`;
 
-        setStatus('接続中…');
+        setStatus(T.connecting);
         log(`WebTransport → ${url}`);
 
         dispatchChain = Promise.resolve();
@@ -152,18 +363,18 @@
         transport = t;
         await t.ready;
 
-        setStatus(`接続済み（セッション ${session}）— 演奏を待っています`);
-        log('接続しました。ハブが保存している SynthDef があれば先に届きます', 'ok');
+        setStatus(T.connected(session));
+        log(T.connectedLog, 'ok');
         $('btnStop').disabled = false;
 
         t.closed
-          .then(() => { if (transport === t) onDisconnected('ハブとの接続が閉じられました'); })
-          .catch((e) => { if (transport === t) onDisconnected(`接続が切れました: ${e.message}`); });
+          .then(() => { if (transport === t) onDisconnected(T.hubClosed); })
+          .catch((e) => { if (transport === t) onDisconnected(T.connLost(e.message)); });
 
         receiveStreams(t);
       } catch (e) {
-        log(`エラー: ${e.message}`, 'err');
-        setStatus('接続失敗');
+        log(T.error(e.message), 'err');
+        setStatus(T.connectFailed);
         transport = null;
         $('btnListen').disabled = false;
       }
@@ -172,7 +383,7 @@
     function onDisconnected(msg) {
       log(msg, 'err');
       transport = null;
-      setStatus('切断');
+      setStatus(T.disconnected);
       $('btnListen').disabled = false;
       $('btnStop').disabled = true;
     }
@@ -185,8 +396,8 @@
         sonic.send('/g_freeAll', DEFAULT_GROUP_ID);  // 鳴っている音を止める
         try { await sonic.suspend(); } catch {}
       }
-      setStatus('停止');
-      log('停止しました');
+      setStatus(T.stopped);
+      log(T.stoppedLog);
       $('btnListen').disabled = false;
       $('btnStop').disabled = true;
     }
@@ -211,10 +422,10 @@
           dispatchChain = dispatchChain                  // 渡すのは順番どおり
             .then(() => bytes)
             .then((buf) => { if (transport === t) handleFrame(buf); })
-            .catch((e) => log(`ストリーム処理エラー: ${e.message}`, 'err'));
+            .catch((e) => log(T.streamError(e.message), 'err'));
         }
       } catch (e) {
-        if (transport === t) log(`ストリーム受信エラー: ${e.message}`, 'err');
+        if (transport === t) log(T.recvError(e.message), 'err');
       }
     }
 
@@ -242,7 +453,7 @@
       if (buf.length < 4) return;
       const dataLen = new DataView(buf.buffer, buf.byteOffset, buf.byteLength).getUint32(0, false);
       if (buf.length < 4 + dataLen) {
-        log(`データ不足: 期待 ${dataLen} バイト、取得 ${buf.length - 4} バイト`, 'err');
+        log(T.shortData(dataLen, buf.length - 4), 'err');
         return;
       }
       const oscData = buf.slice(4, 4 + dataLen);
@@ -250,12 +461,12 @@
       if ($('showOsc').checked) {
         log(`OSC ${readOscAddress(oscData)} (${oscData.length} bytes)`, 'osc');
       } else if (received === 1) {
-        log('OSC の受信を始めました', 'osc');
+        log(T.oscStarted, 'osc');
       }
       try {
         sonic.sendOSC(oscData);
       } catch (e) {
-        log(`sendOSC エラー: ${e.message}`, 'err');
+        log(T.sendOscError(e.message), 'err');
       }
     }
 

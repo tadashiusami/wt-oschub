@@ -144,7 +144,7 @@ systemctl enable --now wt-oschub.timer
 ### B. For the Session Manager
 
 Share the Web Client URL (`index.html`) and a unique Session ID with performers.  
-Share the Listener URL (`listener.html`) and the same Session ID with listeners.  
+For listeners, write the Hub host/port and the same Session ID into the `CONFIG` block at the top of the script in `listener.html` before serving it, then share only the page URL — listeners don't type anything. (To reuse one file for several sessions, `?id=`, `?host=` and `?port=` in the URL override `CONFIG`.)  
 Session IDs must not exceed 64 characters.
 
 ### C. For Performers
@@ -454,9 +454,11 @@ Prefix any OSC address with `/listen/` to route it to browser listeners running 
 #### D. For Listeners
 
 1. Open `listener.html` in a WebTransport-capable browser.
-2. Enter the Hub address and Session ID.
-3. Click **聴く** (Listen). This triggers `sonic.init()` — a user gesture is required for browser audio.
+2. The Hub address and Session ID are preset by the organizer, so there is nothing to enter.
+3. Click **Listen**. This triggers `sonic.init()` — a user gesture is required for browser audio.
 4. The page connects as `role=listener`, receives OSC via WebTransport stream, and passes each message to `sonic.sendOSC()`.
+
+The page text follows the browser's locale (en, ja, zh, ko, id, th, tl, vi); any other locale falls back to English.
 
 > **Stream framing:** All messages sent to listeners use a 4-byte big-endian length prefix. `listener.html` parses this automatically. If building your own listener page, strip the first 4 bytes to get the raw OSC byte string to pass to SuperSonic.
 ## Technical Notes
